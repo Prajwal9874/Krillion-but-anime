@@ -1,0 +1,16 @@
+{
+  "name": "anikrillion",
+  "version": "1.0.0",
+  "description": "Anikrillion — An underwater anime rarity trivia game inspired by Krillion.io, built for solo dives and playing with friends.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/verify.js",
+    "fetch:anilist": "node scripts/fetch-anilist.mjs",
+    "enrich:traits": "node scripts/enrich-traits.mjs",
+    "build:questions": "node scripts/compile-questions.mjs"
+  },
+  "keywords": ["anime", "trivia", "krillion", "multiplayer", "game"],
+  "license": "MIT"
+}

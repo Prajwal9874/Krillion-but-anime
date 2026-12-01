@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anikrillion — How Deep Does Your Anime Knowledge Go?</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <canvas id="ocean-canvas" aria-hidden="true"></canvas>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <button id="brand-btn" class="brand" type="button" title="Return to Dive Deck">
+        <span class="brand-logo" aria-hidden="true">🦐</span>
+        <span class="brand-text">
+          <span class="brand-title">ANIKRILLION</span>
+          <span class="brand-sub">Anime Rarity Dive</span>
+        </span>
+      </button>
+
+      <div class="topbar-actions">
+        <div id="streak-pill" class="stat-pill" title="Daily Dive Streak">
+          <span>🔥</span><span id="streak-val">0</span>
+        </div>
+        <button id="buddy-btn" class="buddy-pill" type="button" title="Profile & Dive Buddies">
+          <span id="header-buddy-emoji">🦐</span>
+          <span id="header-nickname">OtakuDiver</span>
+        </button>
+        <button id="sound-btn" class="icon-btn" type="button" title="Toggle Underwater Sound" aria-label="Toggle Sound">
+          🔊
+        </button>
+        <button id="help-btn" class="icon-btn" type="button" title="How to Play" aria-label="How to Play">
+          ?
+        </button>
+      </div>
+    </header>
+
+    <main id="main-view" class="main-view"></main>
+  </div>
+
+  <!-- Toast notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-card" class="modal-card"></div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
