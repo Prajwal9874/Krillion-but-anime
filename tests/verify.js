@@ -18,7 +18,7 @@ import { createReferee, parseVerdict, providersFromEnv } from '../referee.js';
 import { createAuth, createLimiter } from '../server/auth.js';
 import { CURATED_QUESTIONS } from '../rules/curatedQuestions.js';
 import { DYNAMIC_RULES, dedupeByFranchise, generateProceduralQuestions } from '../rules/dynamicQuestions.js';
-import { normalizeRawToEntities, postAniListQuery } from '../scripts/fetch-anilist.mjs';
+import { normalizeRawToEntities, postAniListQuery, fetchDeepCasts, castIsFinished, pickDeepTargets } from '../scripts/fetch-anilist.mjs';
 import { validateTraitResponse, enrichTraits } from '../scripts/enrich-traits.mjs';
 import { compileQuestions, calibratePool } from '../scripts/compile-questions.mjs';
 
@@ -784,17 +784,59 @@ await testAsync('Live multiplayer HTTP + SSE server end-to-end flow', async () =
   }
 });
 
+// ---- Full casts
+await testAsync('Full casts: picks cut-off shows, pages until obscure, skips repeats, and can resume', async () => {
+  const edge = (id, role, favourites) => ({ role, node: { id, name: { full: `Person ${id}` }, favourites }, voiceActors: [] });
+  const full = (start) => Array.from({ length: 25 }, (_, i) => edge(start + i, 'SUPPORTING', 100));
+  const media = [
+    { id: 1, popularity: 900, title: { english: 'Big' }, characters: { edges: full(100) } },
+    { id: 2, popularity: 800, title: { english: 'Small' }, characters: { edges: [edge(1, 'MAIN', 5)] } }
+  ];
+  const rawDump = { media };
+  const targets = pickDeepTargets(media, normalizeRawToEntities(media), 300);
+  assert.deepEqual(targets.map((m) => m.id), [1]);
+  const pages = { 2: [edge(100, 'SUPPORTING', 100), edge(200, 'SUPPORTING', 40)], 3: [edge(201, 'SUPPORTING', 7), edge(202, 'SUPPORTING', 2)] };
+  const asked = [];
+  let saves = 0;
+  const post = async ({ variables: v }) => {
+    asked.push(v.charPage);
+    return { data: { Page: { media: [{ id: 1, characters: { pageInfo: { hasNextPage: true }, edges: pages[v.charPage] } }] } }, rateInfo: {} };
+  };
+  const added = await fetchDeepCasts({ rawDump, targets, save: () => (saves += 1), rpm: 600000, post });
+  assert.deepEqual([added, asked, saves, media[0].castDone], [3, [2, 3], 2, true]);
+  assert.equal(pickDeepTargets(media, normalizeRawToEntities(media)).length, 0, 'finished shows are not asked again');
+  const names = normalizeRawToEntities(media).characters.map((c) => c.id);
+  assert.ok(names.includes(201) && !names.includes(202), '5+ favorites stay, fewer do not');
+  assert.equal(castIsFinished([edge(1, 'BACKGROUND', 900)], true), true);
+});
+
+test('Popular characters keep their short name even when many share it', () => {
+  const cast = [['Erza Scarlet', 9000], ['Erza Knight', 50], ['Erza Minor', 20], ['Erza Other', 16]];
+  const { characters } = normalizeRawToEntities([
+    { id: 1, popularity: 1, title: { english: 'Show' }, characters: { edges: cast.map(([full, favourites], i) => ({ role: 'SUPPORTING', node: { id: i + 1, name: { full }, favourites } })) } }
+  ]);
+  assert.deepEqual(characters.filter((c) => c.aliases.includes('erza')).map((c) => c.name), ['Erza Scarlet', 'Erza Knight']);
+});
+
 // ---- Generated questions and no repeats
 test('Generated questions are many, unique, fair-sized, and follow their own rules', () => {
   const gen = QUESTIONS.filter((q) => q.id.startsWith('g-'));
   assert.ok(gen.length >= 800, `expected 800+, got ${gen.length}`);
   assert.equal(new Set(gen.map((q) => q.prompt)).size, gen.length, 'no prompt appears twice');
   for (const q of gen) {
-    assert.ok(q.answers.length >= 12 && q.answers.length <= 350, `${q.id} has ${q.answers.length} answers`);
+    assert.ok(q.answers.length >= 12 && q.answers.length <= (q.entityType === 'character' ? 900 : 350), `${q.id} has ${q.answers.length} answers`);
     assert.ok(!/\b(undefined|null|NaN)\b|^Name a [aeiouAEIOU]/.test(q.prompt), `odd wording: ${q.prompt}`);
     if (q.titleRule?.startsWith('starts:')) {
       for (const a of q.answers) assert.ok(a.canonical.toLowerCase().startsWith(q.titleRule.slice(7)), `${q.id}: ${a.canonical}`);
     }
+  }
+});
+
+test('Big shows keep their cast question, with plenty of characters', () => {
+  for (const [show, least] of [['ONE PIECE', 400], ['Naruto', 200], ['Bleach', 150], ['Attack on Titan', 90]]) {
+    const q = QUESTIONS.find((x) => x.prompt.toLowerCase() === `name a character from ${show.toLowerCase()}`);
+    assert.ok(q, `${show} has no cast question`);
+    assert.ok(q.answers.length >= least, `${show} has only ${q.answers.length}`);
   }
 });
 

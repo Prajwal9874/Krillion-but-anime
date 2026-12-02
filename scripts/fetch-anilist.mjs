@@ -91,6 +91,29 @@ query FetchAnimePage($page: Int!, $perPage: Int!) {
 }
 `;
 
+// The main download gets 25 characters per entry. This one gets the rest, 25 at a time.
+export const DEEP_QUERY = `
+query DeepCast($ids: [Int], $charPage: Int!) {
+  Page(page: 1, perPage: 50) {
+    media(type: ANIME, id_in: $ids) {
+      id
+      characters(sort: [ROLE, FAVOURITES_DESC], page: $charPage, perPage: 25) {
+        pageInfo { hasNextPage }
+        edges {
+          role
+          node { id name { full native alternative } gender age favourites description }
+          voiceActors(language: JAPANESE, sort: FAVOURITES_DESC) { id name { full } favourites }
+        }
+      }
+    }
+  }
+}
+`;
+
+const CAST_PAGE = 25;
+const MIN_FAVOURITES = 15; // side characters below this are too obscure to be fair answers...
+const MIN_FAVOURITES_DEEP = 5; // ...except in very popular shows, where fans know them
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -286,7 +309,7 @@ export function normalizeRawToEntities(rawMediaList) {
       const fav = node.favourites || 0;
 
       // Filter out ultra-obscure background characters
-      const keep = role === 'MAIN' || (role === 'SUPPORTING' && fav >= 15);
+      const keep = role === 'MAIN' || (role === 'SUPPORTING' && fav >= (m.castPage ? MIN_FAVOURITES_DEEP : MIN_FAVOURITES));
       if (!keep) continue;
 
       if (!rawCharAccum.has(node.id)) {
@@ -342,14 +365,16 @@ export function normalizeRawToEntities(rawMediaList) {
     }
   }
 
-  // Count single-token frequency across all kept characters to avoid generic global shortcuts
-  const tokenFrequency = new Map();
+  // A single name ("Erza") belongs to the two most popular characters who have it
+  const holders = new Map();
   for (const acc of rawCharAccum.values()) {
-    const tokens = new Set(normalizeAlias(acc.name).split(' ').filter((t) => t.length >= 4));
-    for (const tok of tokens) {
-      tokenFrequency.set(tok, (tokenFrequency.get(tok) || 0) + 1);
+    for (const tok of new Set(normalizeAlias(acc.name).split(' ').filter((t) => t.length >= 4))) {
+      if (!holders.has(tok)) holders.set(tok, []);
+      holders.get(tok).push(acc);
     }
   }
+  for (const list of holders.values()) list.sort((a, b) => b.favourites - a.favourites);
+  const nameRank = (acc) => ({ get: (tok) => (holders.get(tok) || []).indexOf(acc) + 1 });
 
   const characters = [];
   for (const acc of rawCharAccum.values()) {
@@ -362,7 +387,7 @@ export function normalizeRawToEntities(rawMediaList) {
       age: acc.age,
       favourites: acc.favourites,
       description: acc.description,
-      aliases: generateCharacterAliases(acc.node, tokenFrequency),
+      aliases: generateCharacterAliases(acc.node, nameRank(acc)),
       animeIds: Array.from(acc.animeIds),
       rolesByAnime: acc.rolesByAnime,
       primaryAnimeId: acc.primaryAnimeId,
@@ -402,12 +427,69 @@ export function normalizeRawToEntities(rawMediaList) {
   };
 }
 
+/** Entries of the most popular franchises whose cast was cut off at 25. */
+export function pickDeepTargets(media, entities, franchiseCount = 300) {
+  const rootOf = new Map(entities.anime.map((a) => [a.id, a.franchiseRootId]));
+  const best = new Map();
+  for (const m of media) {
+    const root = rootOf.get(m.id) ?? m.id;
+    best.set(root, Math.max(best.get(root) || 0, m.popularity || 0));
+  }
+  const top = new Set([...best].sort((a, b) => b[1] - a[1]).slice(0, franchiseCount).map(([root]) => root));
+  return media.filter((m) => top.has(rootOf.get(m.id) ?? m.id) && (m.characters?.edges?.length || 0) >= CAST_PAGE && !m.castDone);
+}
+
+/** Nothing further down the list can be kept once characters get this obscure. */
+export function castIsFinished(edges, hasNextPage) {
+  if (!hasNextPage || edges.length === 0) return true;
+  const last = edges[edges.length - 1];
+  return last.role === 'BACKGROUND' || (last.role === 'SUPPORTING' && (last.node?.favourites || 0) < MIN_FAVOURITES_DEEP);
+}
+
+/** Downloads the rest of the cast. Saves after every request, so it can be stopped and resumed. */
+export async function fetchDeepCasts({ rawDump, targets, save, rpm = 28, maxPages = 40, post = postAniListQuery }) {
+  const gap = Math.ceil(60000 / Math.max(5, rpm));
+  const byId = new Map(rawDump.media.map((m) => [m.id, m]));
+  let added = 0;
+  for (let page = 2; page <= maxPages; page++) {
+    const waiting = targets.filter((m) => !m.castDone && (m.castPage || 1) === page - 1);
+    for (let i = 0; i < waiting.length; i += 50) {
+      const batch = waiting.slice(i, i + 50);
+      const started = Date.now();
+      const { data, rateInfo } = await post({ query: DEEP_QUERY, variables: { ids: batch.map((m) => m.id), charPage: page } });
+      const got = new Map((data?.Page?.media || []).map((m) => [m.id, m.characters]));
+      for (const { id } of batch) {
+        const m = byId.get(id);
+        const cast = got.get(id);
+        const edges = cast?.edges || [];
+        const have = new Set(m.characters.edges.map((e) => e.node?.id));
+        for (const e of edges) {
+          if (!e?.node?.id || have.has(e.node.id)) continue;
+          m.characters.edges.push(e);
+          added += 1;
+        }
+        m.castPage = page;
+        if (page === maxPages || castIsFinished(edges, cast?.pageInfo?.hasNextPage)) m.castDone = true;
+      }
+      save();
+      console.log(`👥 Cast page ${page}: ${Math.min(i + 50, waiting.length)}/${waiting.length} shows (+${added} characters so far)`);
+      let wait = gap - (Date.now() - started);
+      if (rateInfo?.remaining !== null && rateInfo?.remaining <= 2 && rateInfo?.resetEpochSec) {
+        wait = Math.max(wait, rateInfo.resetEpochSec * 1000 - Date.now() + 600);
+      }
+      if (wait > 0) await sleep(wait);
+    }
+  }
+  return added;
+}
+
 export async function runIngestion({
   rootDir = ROOT_DIR,
   targetCount = Number(process.env.ANILIST_LIMIT || 1800),
   rpm = Number(process.env.ANILIST_RPM || 28),
   fresh = false,
-  normalizeOnly = false
+  normalizeOnly = false,
+  deep = false
 } = {}) {
   const dataDir = path.join(rootDir, 'data');
   const rawPath = path.join(dataDir, 'raw-anilist.json');
@@ -466,6 +548,12 @@ export async function runIngestion({
     }
   }
 
+  if (deep) {
+    const targets = pickDeepTargets(rawDump.media, normalizeRawToEntities(rawDump.media));
+    console.log(`👥 Getting full casts for ${targets.length} entries...`);
+    await fetchDeepCasts({ rawDump, targets, rpm, save: () => fs.writeFileSync(rawPath, JSON.stringify(rawDump)) });
+  }
+
   console.log(`🔧 Normalizing ${rawDump.media.length} anime into data/entities.json...`);
   const entities = normalizeRawToEntities(rawDump.media);
   fs.writeFileSync(entitiesPath, JSON.stringify(entities));
@@ -484,7 +572,8 @@ if (isMain) {
   runIngestion({
     targetCount,
     fresh: args.has('--fresh'),
-    normalizeOnly: args.has('--normalize-only')
+    normalizeOnly: args.has('--normalize-only') || args.has('--deep'),
+    deep: args.has('--deep')
   }).catch((err) => {
     console.error('❌ Ingestion failed:', err);
     process.exit(1);

@@ -117,6 +117,12 @@ function getValidTrait(traits, charId, category = null) {
 
 // Bios mention other characters ("Shanks' red hair" is in Usopp's), so the compiler turns this off
 // for real builds and starts from the hand-checked list in seedAnswers.js instead.
+/** All seasons and movies of the shows picked by `test`. */
+function franchiseIds(entities, test) {
+  const roots = new Set(entities.anime.filter(test).map((a) => a.franchiseRootId ?? a.id));
+  return new Set(entities.anime.filter((a) => test(a) || roots.has(a.franchiseRootId ?? a.id)).map((a) => a.id));
+}
+
 function descriptionIncludes(char, regex) {
   return regex.test(char.description || '');
 }
@@ -1046,11 +1052,7 @@ export const DYNAMIC_RULES = [
     prompt: 'Name a character from Death Note',
     hint: 'Detectives, Kira suspects, task force members, or Shinigami.',
     query: (entities) => {
-      const ids = new Set(
-        entities.anime
-          .filter((a) => (a.aliases || []).includes('death note'))
-          .map((a) => a.id)
-      );
+      const ids = franchiseIds(entities, (a) => (a.aliases || []).includes('death note'));
       return entities.characters
         .filter((c) => (c.animeIds || []).some((id) => ids.has(id)))
         .map((c) => toCharacterCandidate(c, false, true));
@@ -1063,11 +1065,7 @@ export const DYNAMIC_RULES = [
     prompt: 'Name a character from Attack on Titan',
     hint: 'Soldiers, commanders, scouts, or Titan shifters in Attack on Titan.',
     query: (entities) => {
-      const ids = new Set(
-        entities.anime
-          .filter((a) => (a.aliases || []).includes('attack on titan'))
-          .map((a) => a.id)
-      );
+      const ids = franchiseIds(entities, (a) => (a.aliases || []).includes('attack on titan'));
       return entities.characters
         .filter((c) => (c.animeIds || []).some((id) => ids.has(id)))
         .map((c) => toCharacterCandidate(c, false, true));
@@ -1080,11 +1078,7 @@ export const DYNAMIC_RULES = [
     prompt: 'Name a character from Blue Lock',
     hint: 'Strikers, coaches, or international players in Blue Lock.',
     query: (entities) => {
-      const ids = new Set(
-        entities.anime
-          .filter((a) => (a.aliases || []).includes('blue lock'))
-          .map((a) => a.id)
-      );
+      const ids = franchiseIds(entities, (a) => (a.aliases || []).includes('blue lock'));
       return entities.characters
         .filter((c) => (c.animeIds || []).some((id) => ids.has(id)))
         .map((c) => toCharacterCandidate(c, false, true));
@@ -1097,11 +1091,7 @@ export const DYNAMIC_RULES = [
     prompt: 'Name a character from Spy x Family',
     hint: 'Forger family, Eden Academy students/staff, WISE agents, or SSS.',
     query: (entities) => {
-      const ids = new Set(
-        entities.anime
-          .filter((a) => (a.aliases || []).includes('spy x family'))
-          .map((a) => a.id)
-      );
+      const ids = franchiseIds(entities, (a) => (a.aliases || []).includes('spy x family'));
       return entities.characters
         .filter((c) => (c.animeIds || []).some((id) => ids.has(id)))
         .map((c) => toCharacterCandidate(c, false, true));
@@ -1114,11 +1104,7 @@ export const DYNAMIC_RULES = [
     prompt: 'Name a character from Kaguya-sama: Love Is War',
     hint: 'Shuchiin Academy students, staff, or family members.',
     query: (entities) => {
-      const ids = new Set(
-        entities.anime
-          .filter((a) => (a.aliases || []).some((al) => al.includes('kaguya sama')))
-          .map((a) => a.id)
-      );
+      const ids = franchiseIds(entities, (a) => (a.aliases || []).some((al) => al.includes('kaguya sama')));
       return entities.characters
         .filter((c) => (c.animeIds || []).some((id) => ids.has(id)))
         .map((c) => toCharacterCandidate(c, false, true));
@@ -1131,15 +1117,11 @@ export const DYNAMIC_RULES = [
     prompt: 'Name a character from Konosuba, Re:Zero, Overlord, or Saga of Tanya the Evil',
     hint: 'Any character from the four main Isekai Quartet shows.',
     query: (entities) => {
-      const ids = new Set(
-        entities.anime
-          .filter((a) =>
+      const ids = franchiseIds(entities, (a) =>
             (a.aliases || []).some((al) =>
               ['konosuba', 're zero', 'overlord', 'saga of tanya the evil'].includes(al)
             )
-          )
-          .map((a) => a.id)
-      );
+          );
       return entities.characters
         .filter((c) => (c.animeIds || []).some((id) => ids.has(id)))
         .map((c) => toCharacterCandidate(c, true, true));

@@ -8,6 +8,7 @@
     "start": "node server.js",
     "test": "node tests/verify.js",
     "fetch:anilist": "node scripts/fetch-anilist.mjs",
+    "fetch:casts": "node scripts/fetch-anilist.mjs --deep",
     "test:referee": "node scripts/test-referee.mjs",
     "enrich:traits": "node scripts/enrich-traits.mjs",
     "build:questions": "node scripts/compile-questions.mjs"

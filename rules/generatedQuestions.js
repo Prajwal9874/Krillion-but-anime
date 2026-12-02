@@ -7,6 +7,7 @@ import { normalizeAlias } from '../scripts/lib/normalize.mjs';
 
 export const MIN_POOL = 15;
 export const MAX_POOL = 350;
+export const MAX_CAST_POOL = 900; // a huge cast is still a fair question
 const TAG_RANK = 70; // how strongly AniList users agree the theme fits
 const SAME_POOL = 0.8; // two questions sharing this much of their answers count as duplicates
 
@@ -291,7 +292,7 @@ export function generateQuestions(entities, existing = []) {
   for (const q of listQuestions(entities)) {
     const pool = [...new Map(q.pool.map((e) => [e.id, e])).values()];
     if (pool.length < MIN_POOL) { removed.small += 1; continue; }
-    if (pool.length > MAX_POOL) { removed.broad += 1; continue; }
+    if (pool.length > (q.entityType === 'character' ? MAX_CAST_POOL : MAX_POOL)) { removed.broad += 1; continue; }
     const keys = pool.map((e) => `${q.entityType}:${e.id}`);
     const shared = new Map();
     for (const k of keys) for (const n of index.get(k) || []) shared.set(n, (shared.get(n) || 0) + 1);
