@@ -6,7 +6,10 @@ import path from 'node:path';
  * Does not overwrite variables already set in process.env.
  */
 export function loadEnv(rootDir = process.cwd()) {
-  const envPath = path.join(rootDir, '.env');
+  for (const name of ['.env', 'keys.env']) loadEnvFile(path.join(rootDir, name));
+}
+
+function loadEnvFile(envPath) {
   if (!fs.existsSync(envPath)) return;
   const content = fs.readFileSync(envPath, 'utf8');
   for (const rawLine of content.split(/\r?\n/)) {

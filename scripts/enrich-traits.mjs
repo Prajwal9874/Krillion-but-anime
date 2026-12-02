@@ -32,6 +32,8 @@ function parseJsonStrict(raw) {
 
 /**
  * Strictly validate an LLM JSON response against the closed trait schema.
+ * Supports per-category confidence `{ hairColor, visual, archetype }` (0..1)
+ * or scalar confidence `0..1` so uncertain categories don't wipe confident ones.
  * Throws if unknown tags or invalid types are returned so the caller can retry.
  */
 export function validateTraitResponse(rawInput) {
@@ -40,9 +42,23 @@ export function validateTraitResponse(rawInput) {
     throw new Error('Response must be a JSON object');
   }
 
-  const confidence = Number(obj.confidence);
-  if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
-    throw new Error(`Invalid confidence: ${obj.confidence}`);
+  let confMap;
+  if (obj.confidence && typeof obj.confidence === 'object' && !Array.isArray(obj.confidence)) {
+    const hc = Number(obj.confidence.hairColor ?? 0);
+    const vis = Number(obj.confidence.visual ?? 0);
+    const arc = Number(obj.confidence.archetype ?? 0);
+    for (const [k, v] of [['hairColor', hc], ['visual', vis], ['archetype', arc]]) {
+      if (!Number.isFinite(v) || v < 0 || v > 1) {
+        throw new Error(`Invalid confidence.${k}: ${obj.confidence[k]}`);
+      }
+    }
+    confMap = { hairColor: hc, visual: vis, archetype: arc };
+  } else {
+    const scalar = Number(obj.confidence);
+    if (!Number.isFinite(scalar) || scalar < 0 || scalar > 1) {
+      throw new Error(`Invalid confidence: ${obj.confidence}`);
+    }
+    confMap = { hairColor: scalar, visual: scalar, archetype: scalar };
   }
 
   let hairColor = obj.hairColor ?? null;
@@ -55,49 +71,48 @@ export function validateTraitResponse(rawInput) {
   if (!Array.isArray(obj.visual)) {
     throw new Error('visual must be an array');
   }
-  const visual = [];
+  const rawVisual = [];
   for (const v of obj.visual) {
     if (typeof v !== 'string' || !ALLOWED_VISUAL_TRAITS.has(v)) {
       throw new Error(`Invalid visual tag outside allowlist: ${v}`);
     }
-    if (!visual.includes(v)) visual.push(v);
+    if (!rawVisual.includes(v)) rawVisual.push(v);
   }
 
   if (!Array.isArray(obj.archetype)) {
     throw new Error('archetype must be an array');
   }
-  const archetype = [];
+  const rawArchetype = [];
   for (const a of obj.archetype) {
     if (typeof a !== 'string' || !ALLOWED_ARCHETYPES.has(a)) {
       throw new Error(`Invalid archetype tag outside allowlist: ${a}`);
     }
-    if (!archetype.includes(a)) archetype.push(a);
+    if (!rawArchetype.includes(a)) rawArchetype.push(a);
   }
 
-  // Confidence filtering: never attach uncertain guesses
-  if (confidence < MIN_CONFIDENCE) {
-    return {
-      hairColor: null,
-      visual: [],
-      archetype: [],
-      confidence,
-      filteredLowConfidence: true
-    };
-  }
+  // Per-field confidence filtering: keep confident fields even if other fields are uncertain
+  const keptHairColor = confMap.hairColor >= MIN_CONFIDENCE ? hairColor : null;
+  const keptVisual = confMap.visual >= MIN_CONFIDENCE ? rawVisual : [];
+  const keptArchetype = confMap.archetype >= MIN_CONFIDENCE ? rawArchetype : [];
+
+  const allLowConfidence =
+    confMap.hairColor < MIN_CONFIDENCE &&
+    confMap.visual < MIN_CONFIDENCE &&
+    confMap.archetype < MIN_CONFIDENCE;
 
   return {
-    hairColor,
-    visual,
-    archetype,
-    confidence,
-    filteredLowConfidence: false
+    hairColor: keptHairColor,
+    visual: keptVisual,
+    archetype: keptArchetype,
+    confidence: confMap,
+    filteredLowConfidence: allLowConfidence
   };
 }
 
 function buildPrompt(char) {
   return [
     'Classify this anime character using ONLY the closed JSON schema below.',
-    'If you are unsure about any attribute, omit it (use null for hairColor, [] for arrays, or lower confidence below 0.75). Never guess.',
+    'Only include attributes you are highly certain about (>= 0.75). Use null for hairColor or [] for arrays if unsure.',
     '',
     'Allowed hairColor (single string or null):',
     '["white", "black", "blonde", "red", "blue", "green", "pink", "purple", "brown", "orange", "bald", "other"]',
@@ -108,7 +123,8 @@ function buildPrompt(char) {
     'Allowed archetype (array):',
     '["mentor", "villain", "antihero", "overpowered", "mascot", "chef", "dragon", "sibling_pair"]',
     '',
-    'Output strictly JSON with keys: hairColor, visual, archetype, confidence (0..1).',
+    'Output strictly JSON with keys:',
+    '{ "hairColor": string|null, "visual": string[], "archetype": string[], "confidence": { "hairColor": 0..1, "visual": 0..1, "archetype": 0..1 } }',
     '',
     `Character: ${char.name}`,
     `Primary Anime: ${char.primaryAnimeTitle || 'Unknown'}`,
@@ -226,7 +242,10 @@ export async function enrichTraits({
     .sort((a, b) => charScore(b) - charScore(a))
     .slice(0, limit);
 
-  const pending = rankedChars.filter((c) => !traitsStore.characters[String(c.id)]);
+  const pending = rankedChars.filter((c) => {
+    const cached = traitsStore.characters[String(c.id)];
+    return !cached || Boolean(cached.error);
+  });
   console.log(`🧠 Trait enrichment: ${rankedChars.length} top characters (${pending.length} pending, ${rankedChars.length - pending.length} cached).`);
 
   const saveCheckpoint = () => {

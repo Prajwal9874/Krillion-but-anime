@@ -4,8 +4,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-import { PACKS } from './public/js/data/questions.js';
-import { matchAnswer, getQuestionsForSeed, getSurfaceAndAbyss } from './public/js/engine/matcher.js';
+import zlib from 'node:zlib';
+
+import { PACKS, QUESTIONS } from './public/js/data/questions.js';
+import { createReferee, providersFromEnv } from './referee.js';
+import { createAuth, createLimiter } from './server/auth.js';
+import { storeFromEnv } from './server/store.js';
+import { loadEnv } from './scripts/lib/env.mjs';
+import { matchAnswer, normalizeText, getQuestionsForSeed } from './public/js/engine/matcher.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +32,22 @@ const ANIME_CODES = [
   'MOMO', 'GOKU', 'SORA', 'YUTA', 'TOJI', 'MAKI', 'REZE', 'VASH',
   'KAGU', 'NEKO', 'KRIL', 'MECH', 'NERV', 'SEIY', 'SHIN', 'OBIT'
 ];
+
+// Set when the game is started for real; tests pass their own
+let referee = null;
+let auth = createAuth();
+let judgeAllowed = createLimiter();
+
+const QUESTION_IDS = new Set(QUESTIONS.map((q) => q.id));
+const JOIN_LIMIT = 512 * 1024; // joining sends the list of questions you've already been asked
+
+/** Counts how many people in the room have been asked each question before. */
+function addSeen(room, list) {
+  if (!Array.isArray(list)) return;
+  for (const id of new Set(list)) {
+    if (QUESTION_IDS.has(id)) room.seen.set(id, (room.seen.get(id) || 0) + 1);
+  }
+}
 
 /** @type {Map<string, any>} */
 const rooms = new Map();
@@ -72,7 +94,8 @@ function buildPublicRoomState(room, viewerId) {
       isHost: p.id === room.hostId,
       totalDepth: p.totalDepth,
       connected: p.clients.size > 0,
-      lockedIn
+      lockedIn,
+      judging: room.phase === 'question' && Boolean(room.attempts?.get(p.id)?.judging)
     };
   });
 
@@ -105,7 +128,6 @@ function buildPublicRoomState(room, viewerId) {
   }
 
   if (room.phase === 'reveal' && currentQ) {
-    const { surfaceTraps, abyssalGems, allSorted } = getSurfaceAndAbyss(currentQ);
     const submissions = Array.from(room.players.values()).map((p) => {
       const sub = room.roundSubmissions.get(p.id);
       return {
@@ -119,6 +141,9 @@ function buildPublicRoomState(room, viewerId) {
         pct: sub?.pct || 0,
         tier: sub?.tier || null,
         matchType: sub?.matchType || 'miss',
+        reason: sub?.reason || '',
+        judged: Boolean(sub?.judged),
+        tries: sub?.tries || [],
         totalDepth: p.totalDepth
       };
     });
@@ -131,10 +156,7 @@ function buildPublicRoomState(room, viewerId) {
         prompt: currentQ.prompt,
         hint: currentQ.hint
       },
-      submissions,
-      surfaceTraps,
-      abyssalGems,
-      allAnswers: allSorted
+      submissions
     };
   }
 
@@ -169,6 +191,11 @@ function clearRoundTimer(room) {
 function resolveCurrentRound(room) {
   if (room.phase !== 'question') return;
   clearRoundTimer(room);
+  // Don't cut off someone whose answer is with the referee
+  if ([...room.attempts.values()].some((a) => a.judging)) {
+    room.roundTimer = setTimeout(() => resolveCurrentRound(room), 250);
+    return;
+  }
 
   const currentQ = room.questions[room.roundIndex];
   const roundResults = [];
@@ -176,8 +203,13 @@ function resolveCurrentRound(room) {
   for (const player of room.players.values()) {
     let sub = room.roundSubmissions.get(player.id);
     if (!sub) {
+      // Time ran out: show the last thing they tried, and keep all tries for the host to overrule
+      const tries = room.attempts.get(player.id)?.tries || [];
+      const lastTry = tries[tries.length - 1];
       sub = {
-        rawInput: '',
+        rawInput: lastTry?.rawInput || '',
+        reason: lastTry?.reason || '',
+        tries: tries.map((t) => t.rawInput),
         matched: false,
         canonical: null,
         depth: 0,
@@ -197,11 +229,13 @@ function resolveCurrentRound(room) {
       canonical: sub.canonical,
       depth: sub.depth,
       pct: sub.pct,
-      tier: sub.tier
+      tier: sub.tier,
+      matchType: sub.matchType,
+      reason: sub.reason || '',
+      judged: Boolean(sub.judged)
     });
   }
 
-  const { surfaceTraps, abyssalGems, allSorted } = getSurfaceAndAbyss(currentQ);
   room.history.push({
     roundIndex: room.roundIndex,
     question: {
@@ -210,9 +244,6 @@ function resolveCurrentRound(room) {
       prompt: currentQ.prompt,
       hint: currentQ.hint
     },
-    surfaceTraps,
-    abyssalGems,
-    allAnswers: allSorted,
     submissions: roundResults
   });
 
@@ -224,7 +255,10 @@ function startRound(room, index) {
   clearRoundTimer(room);
   room.roundIndex = index;
   room.phase = 'question';
+  const asked = room.questions[index].id;
+  room.seen.set(asked, (room.seen.get(asked) || 0) + room.players.size);
   room.roundSubmissions = new Map();
+  room.attempts = new Map();
   room.roundStartedAt = Date.now();
   room.roundEndsAt = room.roundStartedAt + room.config.timerSeconds * 1000;
 
@@ -280,7 +314,7 @@ function serveStatic(req, res, pathname) {
   }
 
   const resolved = path.resolve(PUBLIC_DIR, `.${rel}`);
-  if (!resolved.startsWith(PUBLIC_DIR)) {
+  if (resolved !== PUBLIC_DIR && !resolved.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -309,8 +343,13 @@ function serveStatic(req, res, pathname) {
 
     const ext = path.extname(resolved).toLowerCase();
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': mime });
-    fs.createReadStream(resolved).pipe(res);
+    const headers = { 'Content-Type': mime, 'Cache-Control': 'no-cache' };
+    const zip = /\.(js|css|html|json|svg)$/.test(ext) && /gzip/.test(req.headers['accept-encoding'] || '');
+    if (zip) headers['Content-Encoding'] = 'gzip';
+    res.writeHead(200, headers);
+    const file = fs.createReadStream(resolved);
+    if (zip) file.pipe(zlib.createGzip()).pipe(res);
+    else file.pipe(res);
   });
 }
 
@@ -326,19 +365,55 @@ const cleanupInterval = setInterval(() => {
 }, 10 * 60 * 1000);
 cleanupInterval.unref?.();
 
-export function createServer() {
+export function createServer(options = {}) {
+  referee = options.referee || null;
+  auth = options.auth || createAuth();
+  judgeAllowed = options.limiter || createLimiter();
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
 
     // API routes
     if (pathname === '/api/health' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, mode: 'live', rooms: rooms.size });
+      return sendJson(res, 200, { ok: true, mode: 'live', rooms: rooms.size, referee: Boolean(referee?.providers.length), owner: auth.isOwner(req), locked: !auth.allowed(req) });
+    }
+
+    if (pathname === '/api/login' && req.method === 'POST') {
+      try {
+        const result = auth.login(req, (await readJsonBody(req)).password);
+        if (result.error) return sendJson(res, result.status, { error: result.error });
+        res.setHeader('Set-Cookie', result.cookie);
+        return sendJson(res, 200, { ok: true, owner: result.role === 'owner' });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (pathname.startsWith('/api/') && !auth.allowed(req)) {
+      return sendJson(res, 401, { error: 'Enter the password first.' });
+    }
+
+    if ((pathname === '/api/judge' || pathname === '/api/overrule') && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const question = QUESTIONS.find((q) => q.id === body.questionId);
+        const input = String(body.answer || '').trim().slice(0, 80);
+        if (!question || !input) return sendJson(res, 400, { error: 'Unknown question or empty answer.' });
+        if (pathname === '/api/overrule') {
+          if (!auth.isOwner(req) || !referee) return sendJson(res, 403, { error: 'Only the owner can overrule.' });
+          return sendJson(res, 200, { verdict: await referee.overrule(question, input, body.valid, true) });
+        }
+        const known = referee?.cached(question, input);
+        if (!known && !judgeAllowed(auth.playerKey(req))) return sendJson(res, 429, { error: 'Too many rulings. Wait a minute.' });
+        return sendJson(res, 200, { verdict: known || (referee ? await referee.judge(question, input) : null) });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
     }
 
     if (pathname === '/api/rooms' && req.method === 'POST') {
       try {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, JOIN_LIMIT);
         const code = generateRoomCode();
         const playerId = makeId(8);
         const config = clampConfig(body);
@@ -361,9 +436,11 @@ export function createServer() {
           roundTimer: null,
           roundSubmissions: new Map(),
           history: [],
+          seen: new Map(),
           players: new Map([[playerId, player]]),
           lastActiveAt: Date.now()
         };
+        addSeen(room, body.seen);
         rooms.set(code, room);
         return sendJson(res, 201, {
           code,
@@ -384,6 +461,8 @@ export function createServer() {
         return sendJson(res, 404, { error: 'Room not found. Double-check the 4-letter code!' });
       }
 
+      if (action === 'exists' && req.method === 'GET') return sendJson(res, 200, { ok: true });
+
       if (action === 'stream' && req.method === 'GET') {
         const playerId = url.searchParams.get('playerId') || '';
         const player = room.players.get(playerId);
@@ -394,12 +473,12 @@ export function createServer() {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
-          Connection: 'keep-alive'
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no' // hosts must pass live updates straight through
         });
 
         player.clients.add(res);
         room.lastActiveAt = Date.now();
-        res.write(`event: state\ndata: ${JSON.stringify(buildPublicRoomState(room, playerId))}\n\n`);
         broadcastRoom(room);
 
         const ping = setInterval(() => {
@@ -420,7 +499,7 @@ export function createServer() {
 
       if (action === 'join' && req.method === 'POST') {
         try {
-          const body = await readJsonBody(req);
+          const body = await readJsonBody(req, JOIN_LIMIT);
           if (room.phase !== 'lobby') {
             return sendJson(res, 409, { error: 'Dive already in progress! Wait for the host to start a rematch.' });
           }
@@ -436,6 +515,7 @@ export function createServer() {
             clients: new Set()
           };
           room.players.set(playerId, player);
+          addSeen(room, body.seen);
           broadcastRoom(room);
           return sendJson(res, 200, {
             code,
@@ -496,7 +576,9 @@ export function createServer() {
             return sendJson(res, 403, { error: 'Only the host can launch the dive.' });
           }
           const seed = `room-${code}-${Date.now()}-${Math.random()}`;
-          room.questions = getQuestionsForSeed(seed, room.config.pack, room.config.questionCount);
+          // Questions nobody has had come first, then the ones the fewest people have had
+          const seen = [...room.seen].sort((a, b) => a[1] - b[1]).map(([id]) => id);
+          room.questions = getQuestionsForSeed(seed, room.config.pack, room.config.questionCount, QUESTIONS, seen);
           room.history = [];
           for (const p of room.players.values()) p.totalDepth = 0;
           startRound(room, 0);
@@ -522,16 +604,56 @@ export function createServer() {
           }
 
           const currentQ = room.questions[room.roundIndex];
-          const rawInput = String(body.answer || '').trim().slice(0, 100);
+          const rawInput = String(body.answer || '').trim().slice(0, 80);
+          const attempt = room.attempts.get(player.id) || { tries: [], judging: false };
+          if (attempt.judging) return sendJson(res, 409, { error: 'The referee is still checking your answer.' });
+          // The round can stay open a little longer while the referee finishes; no new answers then
+          if (Date.now() > room.roundEndsAt + 350) return sendJson(res, 409, { error: 'Time is up.' });
+          room.attempts.set(player.id, attempt);
+
+          const norm = normalizeText(rawInput, true);
+          const repeat = rawInput && attempt.tries.find((t) => t.norm === norm);
+          if (repeat) return sendJson(res, 200, { ok: true, retry: true, repeat: true, reason: repeat.reason });
+
           const result = matchAnswer(currentQ, rawInput);
+          let verdict = null;
+          if (!result.matched && rawInput && referee) {
+            attempt.judging = true;
+            const attempts = room.attempts;
+            broadcastRoom(room);
+            try {
+              verdict = referee.cached(currentQ, rawInput) || (judgeAllowed(auth.session(req)?.id || player.id) ? await referee.judge(currentQ, rawInput) : null);
+            } finally {
+              attempt.judging = false;
+            }
+            // The round may have been reset, or the player may have left, while we waited
+            if (room.attempts !== attempts || room.phase !== 'question' || !room.players.has(player.id)) {
+              return sendJson(res, 409, { error: 'That round is over.' });
+            }
+          }
+
+          // Wrong answers never lock you in: keep trying until the clock runs out (an empty answer skips)
+          const matched = result.matched || Boolean(verdict?.matched);
+          if (!matched && rawInput) {
+            attempt.tries.push({ norm, rawInput, reason: verdict?.reason || '' });
+            if (attempt.tries.length > 40) attempt.tries.shift();
+            broadcastRoom(room);
+            return sendJson(res, 200, { ok: true, retry: true, checked: Boolean(verdict), reason: verdict?.reason || '' });
+          }
+
+          const from = verdict?.matched ? verdict : result;
           const submission = {
             rawInput,
-            matched: result.matched,
-            canonical: result.answer ? result.answer.canonical : null,
-            depth: result.depth,
-            pct: result.pct,
-            tier: result.tier,
-            matchType: result.matchType
+            matched,
+            canonical: verdict?.matched ? verdict.canonical : result.answer ? result.answer.canonical : null,
+            depth: from.depth,
+            pct: from.pct,
+            tier: from.tier,
+            matchType: verdict?.matched ? 'referee' : result.matchType,
+            autoCorrected: Boolean(result.autoCorrected),
+            reason: verdict?.reason || '',
+            judged: Boolean(verdict),
+            tries: attempt.tries.map((t) => t.rawInput)
           };
           room.roundSubmissions.set(player.id, submission);
 
@@ -547,6 +669,36 @@ export function createServer() {
           }
 
           return sendJson(res, 200, { ok: true, submission });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+
+      if (action === 'overrule' && req.method === 'POST') {
+        try {
+          const body = await readJsonBody(req);
+          if (body.playerId !== room.hostId) return sendJson(res, 403, { error: 'Only the host can overrule.' });
+          const target = room.players.get(body.targetId);
+          const sub = target && room.roundSubmissions.get(target.id);
+          // The host may accept any of a player's tries, or cancel an accepted answer
+          const answer = String(body.answer || sub?.rawInput || '');
+          const isTheirs = answer && (answer === sub?.rawInput || sub?.tries?.includes(answer));
+          if (room.phase !== 'reveal' || !isTheirs || !referee) {
+            return sendJson(res, 409, { error: 'Nothing to overrule.' });
+          }
+          const currentQ = room.questions[room.roundIndex];
+          const wasMatched = sub.matched;
+          const v = await referee.overrule(currentQ, answer, !wasMatched, auth.isOwner(req));
+          // Saving takes a moment; stop if someone clicked twice or the game moved on
+          if (room.phase !== 'reveal' || room.roundSubmissions.get(target.id) !== sub || sub.matched !== wasMatched) {
+            return sendJson(res, 409, { error: 'That round changed. Try again.' });
+          }
+          target.totalDepth += v.depth - sub.depth;
+          Object.assign(sub, { rawInput: answer, matched: v.matched, canonical: v.canonical, depth: v.depth, pct: v.pct, tier: v.tier, matchType: v.matched ? 'referee' : 'miss', reason: v.reason, judged: true });
+          const row = room.history[room.history.length - 1]?.submissions.find((x) => x.playerId === target.id);
+          if (row) Object.assign(row, sub);
+          broadcastRoom(room);
+          return sendJson(res, 200, { ok: true });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -604,9 +756,47 @@ export function createServer() {
 // Start listening when executed directly
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
+  loadEnv(__dirname);
   const PORT = Number(process.env.PORT || 3000);
-  const server = createServer();
+  const hosted = Boolean(process.env.RENDER);
+  const { FRIEND_PASSWORD = '', OWNER_PASSWORD = '', SESSION_SECRET = '' } = process.env;
+
+  const factsPath = path.join(__dirname, 'server', 'anilist-facts.json.gz');
+  const store = await storeFromEnv(process.env, path.join(__dirname, 'data', 'ai-verdicts.json'));
+  const server = createServer({
+    auth: createAuth({ friendPassword: FRIEND_PASSWORD, ownerPassword: OWNER_PASSWORD, secret: SESSION_SECRET, hosted }),
+    referee: createReferee({
+      entities: fs.existsSync(factsPath) ? JSON.parse(zlib.gunzipSync(fs.readFileSync(factsPath))) : null,
+      providers: providersFromEnv(),
+      store,
+      dailyLimit: Number(process.env.LLM_DAILY_LIMIT) || 300
+    })
+  });
+
+  if (hosted && !FRIEND_PASSWORD && !OWNER_PASSWORD) console.warn('  WARNING: set FRIEND_PASSWORD. The game stays locked until you do.');
+  if (hosted && !SESSION_SECRET) console.warn('  WARNING: set SESSION_SECRET, or everyone is signed out at every restart.');
+  if (hosted && store.name !== 'database') console.warn('  WARNING: set DATABASE_URL, or rulings are lost at every restart.');
+
+  // A sleeping database must not stop the game from starting
+  const loadRulings = async (tries = 5) => {
+    try {
+      console.log(`  Saved rulings: ${await referee.load()} (${store.name})`);
+    } catch (err) {
+      console.warn(`  Could not load saved rulings: ${err.message}`);
+      if (tries > 1) setTimeout(() => loadRulings(tries - 1), 5000).unref();
+    }
+  };
+  loadRulings();
+
+  // Hosts send SIGTERM before replacing the server: let open requests finish
+  process.on('SIGTERM', () => {
+    for (const room of rooms.values()) for (const p of room.players.values()) for (const c of p.clients) c.end();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+
   server.listen(PORT, () => {
+    console.log(`  Referee: ${referee.providers.map((p) => p.model).join(', ') || 'off (no API key found)'}`);
     console.log(`\n  🌊 Anikrillion server diving at http://localhost:${PORT}\n`);
   });
 }

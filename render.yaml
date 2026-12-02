@@ -1,0 +1,33 @@
+# Render reads this to set up the game. Secret values are typed into Render, never stored here.
+services:
+  - type: web
+    name: anikrillion
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: FRIEND_PASSWORD
+        sync: false
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: LLM_API_URL
+        value: https://api.groq.com/openai/v1
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: qwen/qwen3.8-27b,openai/gpt-oss-120b
+      - key: BACKUP_API_URL
+        value: https://openrouter.ai/api/v1
+      - key: BACKUP_API_KEY
+        sync: false
+      - key: LLM_DAILY_LIMIT
+        value: "300"

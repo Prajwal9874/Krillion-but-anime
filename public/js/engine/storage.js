@@ -48,6 +48,28 @@ export function writeSave(save) {
   }
 }
 
+const SEEN_KEY = 'anikrillion_seen_v1';
+
+/** Ids of questions this player has been asked, oldest first. */
+export function loadSeen() {
+  try {
+    const list = JSON.parse(localStorage.getItem(SEEN_KEY));
+    return Array.isArray(list) ? list.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markSeen(id) {
+  try {
+    const list = loadSeen().filter((x) => x !== id);
+    list.push(id);
+    localStorage.setItem(SEEN_KEY, JSON.stringify(list.slice(-6000)));
+  } catch {
+    // Private windows may block storage; the game still works, it just can't remember
+  }
+}
+
 function getYesterdayStr(dateStr) {
   const dt = new Date(`${dateStr}T00:00:00`);
   dt.setDate(dt.getDate() - 1);

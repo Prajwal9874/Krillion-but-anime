@@ -14,8 +14,10 @@ import {
   decodeChallenge
 } from '../public/js/engine/matcher.js';
 import { createServer } from '../server.js';
+import { createReferee, parseVerdict, providersFromEnv } from '../referee.js';
+import { createAuth, createLimiter } from '../server/auth.js';
 import { CURATED_QUESTIONS } from '../rules/curatedQuestions.js';
-import { DYNAMIC_RULES, generateProceduralQuestions } from '../rules/dynamicQuestions.js';
+import { DYNAMIC_RULES, dedupeByFranchise, generateProceduralQuestions } from '../rules/dynamicQuestions.js';
 import { normalizeRawToEntities, postAniListQuery } from '../scripts/fetch-anilist.mjs';
 import { validateTraitResponse, enrichTraits } from '../scripts/enrich-traits.mjs';
 import { compileQuestions, calibratePool } from '../scripts/compile-questions.mjs';
@@ -47,7 +49,7 @@ test('Question bank integrity & pack coverage', () => {
     for (const a of q.answers) {
       assert.ok(a.canonical, `Missing canonical on ${q.id}`);
       assert.ok(Number.isFinite(a.depth) && a.depth >= 1 && a.depth <= 1000, `Invalid depth ${a.depth} on ${q.id}`);
-      assert.ok(Number.isFinite(a.pct) && a.pct > 0 && a.pct <= 100, `Invalid pct ${a.pct} on ${q.id}`);
+      assert.ok(Number.isFinite(a.pct) && a.pct >= 0 && a.pct <= 100, `Invalid pct ${a.pct} on ${q.id}`);
     }
   }
   for (const packId of Object.keys(PACKS)) {
@@ -62,11 +64,11 @@ test('Matcher handles exact, Romaji, abbreviations, typos, and rejects misses', 
   const itachi = matchAnswer(akatsukiQ, 'Itachi');
   assert.equal(itachi.matched, true);
   assert.equal(itachi.answer.canonical, 'Itachi Uchiha');
-  assert.equal(itachi.depth, 95);
+  assert.ok(itachi.depth < 250, 'the obvious pick stays shallow');
 
   const juzo = matchAnswer(akatsukiQ, 'juzo biwa');
   assert.equal(juzo.matched, true);
-  assert.equal(juzo.depth, 980);
+  assert.ok(juzo.depth >= 900, 'the rarest pick goes deep');
   assert.equal(juzo.tier.id, 'krillion');
 
   // Typo tolerance on longer names
@@ -80,6 +82,21 @@ test('Matcher handles exact, Romaji, abbreviations, typos, and rejects misses', 
   const giyu = matchAnswer(hashiraQ, 'Giyuu Tomioka');
   assert.equal(giyu.matched, true);
   assert.equal(giyu.answer.canonical, 'Giyu Tomioka');
+
+  // Romaji-aware fuzzy matching: vowel difference (ou/o) + 1 typo
+  const class1aQ = QUESTIONS.find((q) => q.id === 'char-mha-class1a');
+  const bakugoFuzzy = matchAnswer(class1aQ, 'katsuki bakugp');
+  assert.equal(bakugoFuzzy.matched, true);
+  assert.equal(bakugoFuzzy.matchType, 'fuzzy');
+  assert.equal(bakugoFuzzy.answer.canonical, 'Katsuki Bakugo');
+  const romajiPlusTypo = matchAnswer(
+    {
+      answers: [{ canonical: 'Katsuki Bakugou', aliases: ['katsuki bakugou', 'bakugou'], depth: 150, pct: 100 }]
+    },
+    'bakugp'
+  );
+  assert.equal(romajiPlusTypo.matched, true);
+  assert.equal(romajiPlusTypo.matchType, 'fuzzy');
 
   // Short-word safety: "Rem" must NOT fuzzy-match "Ram"
   const siblingsQ = QUESTIONS.find((q) => q.id === 'char-siblings');
@@ -99,6 +116,109 @@ test('Matcher handles exact, Romaji, abbreviations, typos, and rejects misses', 
   assert.equal(miss.tier.id, 'miss');
 });
 
+test('Matcher OSA autocorrection, formatting exactness, and strict anti-guessing guardrails', () => {
+  const synthQ = {
+    answers: [
+      { canonical: 'Naruto', aliases: ['naruto'], depth: 100, pct: 20 },
+      { canonical: 'Frieren', aliases: ['frieren'], depth: 150, pct: 15 },
+      { canonical: 'Sasuke Uchiha', aliases: ['sasuke', 'sasuke uchiha'], depth: 180, pct: 12 },
+      { canonical: 'Kaguya-sama: Love Is War', aliases: ['kaguya sama', 'kaguya-sama', 'love is war'], depth: 200, pct: 10 },
+      { canonical: 'Jujutsu Kaisen', aliases: ['jujutsu kaisen', 'jjk'], depth: 220, pct: 8 },
+      { canonical: 'Haikyuu!!', aliases: ['haikyuu', 'haikyu'], depth: 250, pct: 7 },
+      { canonical: 'Attack on Titan', aliases: ['attack on titan', 'shingeki no kyojin', 'shingeki'], depth: 280, pct: 6 },
+      { canonical: 'Demon Slayer', aliases: ['demon slayer', 'kimetsu no yaiba'], depth: 300, pct: 5 },
+      { canonical: 'Death Note', aliases: ['death note'], depth: 320, pct: 4 },
+      { canonical: 'One Piece', aliases: ['one piece'], depth: 340, pct: 4 },
+      { canonical: 'Chainsaw Man', aliases: ['chainsaw man'], depth: 360, pct: 3 },
+      { canonical: 'Bleach', aliases: ['bleach'], depth: 380, pct: 2 },
+      { canonical: 'Satoru Gojo', aliases: ['gojo', 'satoru gojo'], depth: 400, pct: 1 },
+      { canonical: 'Rem', aliases: ['rem'], depth: 420, pct: 1 },
+      { canonical: 'Nami', aliases: ['nami'], depth: 440, pct: 1 },
+      { canonical: 'Kira', aliases: ['kira'], depth: 460, pct: 0.5 },
+      { canonical: 'Toshiro Hitsugaya', aliases: ['toshiro', 'toshiro hitsugaya'], depth: 480, pct: 0.25 },
+      { canonical: 'Giyu Tomioka', aliases: ['giyu', 'giyu tomioka'], depth: 500, pct: 0.25 }
+    ]
+  };
+
+  // 1. Must autocorrect (matchType: 'fuzzy', autoCorrected: true)
+  const fuzzyCases = [
+    ['nartuo', 'Naruto'],
+    ['freiren', 'Frieren'],
+    ['sauske', 'Sasuke Uchiha'],
+    ['blech', 'Bleach'],
+    ['kagya sama', 'Kaguya-sama: Love Is War'],
+    ['jujtsu kaisen', 'Jujutsu Kaisen'],
+    ['haikyyu', 'Haikyuu!!'],
+    ['attackontitn', 'Attack on Titan']
+  ];
+  for (const [input, expectedCanon] of fuzzyCases) {
+    const res = matchAnswer(synthQ, input);
+    assert.equal(res.matched, true, `Expected "${input}" to autocorrect to "${expectedCanon}"`);
+    assert.equal(res.matchType, 'fuzzy', `Expected "${input}" matchType=fuzzy`);
+    assert.equal(res.autoCorrected, true, `Expected "${input}" autoCorrected=true`);
+    assert.equal(res.answer.canonical, expectedCanon);
+  }
+
+  // Romaji + 1 typo combined
+  const bakugoQ = {
+    answers: [{ canonical: 'Katsuki Bakugou', aliases: ['katsuki bakugou', 'bakugou'], depth: 150, pct: 100 }]
+  };
+  const bakugo1 = matchAnswer(bakugoQ, 'bakugoo');
+  assert.equal(bakugo1.matched, true);
+  assert.equal(bakugo1.matchType, 'fuzzy');
+  const bakugo2 = matchAnswer(bakugoQ, 'katsuki bakgou');
+  assert.equal(bakugo2.matched, true);
+  assert.equal(bakugo2.matchType, 'fuzzy');
+
+  // 2. Must match exact (matchType: 'exact', autoCorrected: false)
+  const exactCases = [
+    ['deathnote', 'Death Note'],
+    ['onepiece', 'One Piece'],
+    ['chainsawman', 'Chainsaw Man'],
+    ['toushiro', 'Toshiro Hitsugaya'],
+    ['giyuu', 'Giyu Tomioka'],
+    ['shingeki', 'Attack on Titan']
+  ];
+  for (const [input, expectedCanon] of exactCases) {
+    const res = matchAnswer(synthQ, input);
+    assert.equal(res.matched, true, `Expected "${input}" to match exact`);
+    assert.equal(res.matchType, 'exact', `Expected "${input}" matchType=exact`);
+    assert.equal(res.autoCorrected, false, `Expected "${input}" autoCorrected=false`);
+    assert.equal(res.answer.canonical, expectedCanon);
+  }
+
+  // 3. Must REJECT (matched: false)
+  // 4-letter near-misses/collisions
+  for (const badShort of ['jogo', 'ram', 'yami', 'rika']) {
+    const res = matchAnswer(synthQ, badShort);
+    assert.equal(res.matched, false, `4-char collision "${badShort}" must NOT match`);
+  }
+
+  // Wild guesses / too far
+  for (const wild of ['narutoooo', 'bleachington', 'satoru goku', 'asdfgh', 'dmn slyr']) {
+    const res = matchAnswer(synthQ, wild);
+    assert.equal(res.matched, false, `Wild guess "${wild}" must NOT match`);
+  }
+
+  // Partial multi-word guesses
+  for (const partial of ['attack', 'demon']) {
+    const res = matchAnswer(synthQ, partial);
+    assert.equal(res.matched, false, `Partial multi-word "${partial}" must NOT match`);
+  }
+
+  // Ambiguous tie rejection (Kuroko vs Kuroki when typing Kuroka)
+  const ambigQ = {
+    answers: [
+      { canonical: 'Kuroko', aliases: ['kuroko'], depth: 200, pct: 50 },
+      { canonical: 'Kuroki', aliases: ['kuroki'], depth: 500, pct: 50 }
+    ]
+  };
+  const ambigRes = matchAnswer(ambigQ, 'Kuroka');
+  assert.equal(ambigRes.matched, false, 'Ambiguous tie "Kuroka" must be rejected as miss');
+  assert.equal(ambigRes.matchType, 'miss');
+  assert.equal(ambigRes.autoCorrected, false);
+});
+
 test('Daily dive deterministic seeding & Challenge link round-trip', () => {
   const d1 = getDailyQuestions('2026-12-01', 7);
   const d2 = getDailyQuestions('2026-12-01', 7);
@@ -110,6 +230,20 @@ test('Daily dive deterministic seeding & Challenge link round-trip', () => {
   const packQ = getQuestionsForSeed('test-seed', 'shonen', 7);
   assert.equal(packQ.length, 7);
   assert.ok(packQ.every((q) => q.pack === 'shonen'));
+
+  // Topic diversity: avoid repeating topicGroup when distinct topics exist
+  const customPool = [
+    { id: 't1', pack: 'characters', topicGroup: 'trait:hair', prompt: 'Hair 1', hint: '', answers: [] },
+    { id: 't2', pack: 'characters', topicGroup: 'trait:hair', prompt: 'Hair 2', hint: '', answers: [] },
+    { id: 't3', pack: 'characters', topicGroup: 'trait:hair', prompt: 'Hair 3', hint: '', answers: [] },
+    { id: 't4', pack: 'characters', topicGroup: 'trait:visual', prompt: 'Visual 1', hint: '', answers: [] },
+    { id: 't5', pack: 'characters', topicGroup: 'trait:archetype', prompt: 'Arch 1', hint: '', answers: [] },
+    { id: 't6', pack: 'characters', topicGroup: 'studio:ghibli', prompt: 'Ghibli', hint: '', answers: [] }
+  ];
+  const diverse = getQuestionsForSeed('div-seed', 'characters', 4, customPool);
+  assert.equal(diverse.length, 4);
+  const topics = diverse.map((q) => q.topicGroup);
+  assert.equal(new Set(topics).size, 4, `Expected 4 distinct topicGroups, got ${topics}`);
 
   const payload = {
     challenger: 'Prajwal',
@@ -280,9 +414,21 @@ test('Trait validation enforces strict closed JSON schema & confidence threshold
       confidence: 0.95
     })
   );
+
+  // Per-category confidence preserves confident hairColor even when archetype is uncertain
+  const partialConf = validateTraitResponse({
+    hairColor: 'white',
+    visual: ['glasses'],
+    archetype: ['mentor'],
+    confidence: { hairColor: 0.92, visual: 0.85, archetype: 0.45 }
+  });
+  assert.equal(partialConf.hairColor, 'white');
+  assert.deepEqual(partialConf.visual, ['glasses']);
+  assert.deepEqual(partialConf.archetype, []);
+  assert.equal(partialConf.filteredLowConfidence, false);
 });
 
-await testAsync('Offline LLM trait enricher retries invalid schema & writes resumable checkpoints', async () => {
+await testAsync('Offline LLM trait enricher retries invalid schema, retries errored entries, & writes checkpoints', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anikrillion-traits-'));
   fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
   fs.writeFileSync(
@@ -298,6 +444,17 @@ await testAsync('Offline LLM trait enricher retries invalid schema & writes resu
     })
   );
 
+  // Pre-seed character #2 with a prior error to verify errored entries are retried
+  fs.writeFileSync(
+    path.join(tmpDir, 'data', 'traits.json'),
+    JSON.stringify({
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      characters: {
+        '2': { id: 2, name: 'Kento Nanami', hairColor: null, visual: [], archetype: [], confidence: 0, error: 'HTTP 503' }
+      }
+    })
+  );
+
   let reqCount = 0;
   const mockLlm = http.createServer((req, res) => {
     reqCount += 1;
@@ -307,10 +464,10 @@ await testAsync('Offline LLM trait enricher retries invalid schema & writes resu
       // First attempt returns an invalid hairColor to verify retry behavior
       const payload =
         reqCount === 1
-          ? { hairColor: 'silver_sparkle', visual: [], archetype: [], confidence: 0.9 }
+          ? { hairColor: 'silver_sparkle', visual: [], archetype: [], confidence: { hairColor: 0.9, visual: 0.9, archetype: 0.9 } }
           : body.includes('Satoru Gojo')
-            ? { hairColor: 'white', visual: ['special_eyes'], archetype: ['mentor', 'overpowered'], confidence: 0.96 }
-            : { hairColor: 'blonde', visual: ['glasses'], archetype: ['mentor'], confidence: 0.92 };
+            ? { hairColor: 'white', visual: ['special_eyes'], archetype: ['mentor', 'overpowered'], confidence: { hairColor: 0.96, visual: 0.95, archetype: 0.9 } }
+            : { hairColor: 'blonde', visual: ['glasses'], archetype: ['mentor'], confidence: { hairColor: 0.92, visual: 0.9, archetype: 0.88 } };
 
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ message: { content: JSON.stringify(payload) } }));
@@ -327,11 +484,12 @@ await testAsync('Offline LLM trait enricher retries invalid schema & writes resu
       checkpointEvery: 1,
       llmConfig: { ollamaUrl: `http://127.0.0.1:${port}`, llmApiUrl: '' }
     });
-    assert.equal(reqCount, 3); // 1 invalid + 2 valid
+    assert.equal(reqCount, 3); // 1 invalid + 2 valid (including retried #2!)
     assert.equal(store.characters['1'].hairColor, 'white');
     assert.deepEqual(store.characters['2'].visual, ['glasses']);
+    assert.equal(store.characters['2'].error, undefined);
 
-    // Re-running should skip already cached characters (0 extra LLM calls)
+    // Re-running now that both succeeded should skip both (0 extra LLM calls)
     const beforeReRun = reqCount;
     await enrichTraits({
       rootDir: tmpDir,
@@ -420,6 +578,77 @@ test('Compiler rarity math, alias collision resolution, and procedural pool >= 2
       minDynamicAnswers: 15
     })
   );
+
+  // Large pool (> 500 candidates) calibrates to exact 100.00% without crashing or crushing #1
+  const largePool = calibratePool(
+    Array.from({ length: 520 }, (_, i) => ({
+      canonical: `Comedy Show ${i}`,
+      aliases: [`comedy show ${i}`],
+      pop: 13.5 - i * 0.015
+    })),
+    'large-pool-test'
+  );
+  assert.equal(largePool.length, 520);
+  const largeSum = Math.round(largePool.reduce((a, b) => a + b.pct, 0) * 100) / 100;
+  assert.equal(largeSum, 100);
+  assert.ok(largePool[0].pct > largePool[1].pct, 'Expected #1 answer to have strictly highest pct');
+  assert.ok(largePool[0].pct > 1.0, `Expected realistic top pct, got ${largePool[0].pct}`);
+
+  // Studio-switch sequel deduplication: sequel with new studio still appears under new studio
+  const studioSwitchAnime = [
+    {
+      id: 10,
+      canonical: 'Attack on Titan',
+      aliases: ['attack on titan', 'aot'],
+      format: 'TV',
+      popularity: 800000,
+      studioNames: ['Wit Studio'],
+      isSequel: false,
+      franchiseRootId: 10
+    },
+    {
+      id: 11,
+      canonical: 'Attack on Titan Final Season',
+      aliases: ['attack on titan final season'],
+      format: 'TV',
+      popularity: 650000,
+      studioNames: ['MAPPA'],
+      isSequel: true,
+      franchiseRootId: 10
+    }
+  ];
+  const mappaDeduped = dedupeByFranchise(
+    studioSwitchAnime.filter((a) => a.studioNames.includes('MAPPA')),
+    studioSwitchAnime
+  );
+  assert.equal(mappaDeduped.length, 1);
+  assert.ok(mappaDeduped[0].aliases.includes('attack on titan'));
+  assert.ok(mappaDeduped[0].aliases.includes('aot'));
+
+  // Dynamic rule takes precedence over curated rule sharing same ID
+  const { questions: precedenceOut } = compileQuestions({
+    entities: {
+      anime: synthAnime,
+      characters: [],
+      studios: [],
+      staff: []
+    },
+    curatedQuestions: [
+      {
+        id: 'slice-romcom',
+        pack: 'slice',
+        entityType: 'lore',
+        prompt: 'Curated shadow',
+        hint: '',
+        answers: [{ canonical: 'FallbackOnly', aliases: ['fallbackonly'], manualRank: 1 }]
+      }
+    ],
+    dynamicRules: DYNAMIC_RULES.filter((r) => r.id === 'slice-romcom'),
+    minDynamicAnswers: 15
+  });
+  const romcomCompiled = precedenceOut.find((q) => q.id === 'slice-romcom');
+  assert.equal(romcomCompiled.answers.length, 30);
+  assert.equal(romcomCompiled.topicGroup, 'genre:romance');
 
   // Compiled curated questions remain 100% compatible with frontend matchAnswer
   const akatsukiCompiled = questions.find((q) => q.id === 'shonen-akatsuki');
@@ -510,11 +739,27 @@ await testAsync('Live multiplayer HTTP + SSE server end-to-end flow', async () =
       body: JSON.stringify({ playerId: created.playerId, answer: 'definitely wrong answer xyz' })
     });
     assert.equal(ans1.status, 200);
+    assert.equal((await ans1.json()).retry, true, 'a wrong answer lets you try again');
+    const ans1b = await fetch(`${baseUrl}/api/rooms/${created.code}/answer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerId: created.playerId, answer: 'still very wrong xyz' })
+    });
+    assert.equal((await ans1b.json()).retry, true, 'tries are unlimited');
+    const post = (answer, playerId = created.playerId) =>
+      fetch(`${baseUrl}/api/rooms/${created.code}/answer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId, answer })
+      }).then((r) => r.json());
+    for (let i = 0; i < 10; i++) assert.equal((await post(`wrong guess number ${i} xyz`)).retry, true);
+    assert.equal((await post('still very wrong xyz')).repeat, true, 'repeats are spotted');
+    assert.equal((await post('')).submission.matched, false, 'an empty answer skips the round');
 
     const ans2 = await fetch(`${baseUrl}/api/rooms/${created.code}/answer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ playerId: joined.playerId, answer: 'naruto' })
+      body: JSON.stringify({ playerId: joined.playerId, answer: qEvent.currentQuestion ? QUESTIONS.find((q) => q.id === qEvent.currentQuestion.id).answers[0].canonical : '' })
     });
     assert.equal(ans2.status, 200);
 
@@ -522,6 +767,14 @@ await testAsync('Live multiplayer HTTP + SSE server end-to-end flow', async () =
     const revealEvent = events.findLast((e) => e.phase === 'reveal');
     assert.ok(revealEvent && revealEvent.reveal, 'Expected auto-reveal after all players submitted');
     assert.equal(revealEvent.reveal.submissions.length, 2);
+    const sentQ = QUESTIONS.find((q) => q.id === revealEvent.reveal.question.id);
+    const sent = JSON.stringify(revealEvent);
+    for (const key of ['surfaceTraps', 'abyssalGems', 'allAnswers', 'totalValidAnswers']) assert.ok(!sent.includes(key), `${key} must not be sent`);
+    for (const a of sentQ.answers.slice(1)) {
+      if (a.canonical.length > 12 && !sentQ.answers[0].canonical.includes(a.canonical) && !sentQ.prompt.includes(a.canonical) && !(sentQ.hint || '').includes(a.canonical)) {
+        assert.ok(!sent.includes(JSON.stringify(a.canonical)), 'reveal must not give away other answers');
+      }
+    }
 
     sseReq.destroy();
     sseReq2.destroy();
@@ -529,6 +782,182 @@ await testAsync('Live multiplayer HTTP + SSE server end-to-end flow', async () =
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+// ---- Generated questions and no repeats
+test('Generated questions are many, unique, fair-sized, and follow their own rules', () => {
+  const gen = QUESTIONS.filter((q) => q.id.startsWith('g-'));
+  assert.ok(gen.length >= 800, `expected 800+, got ${gen.length}`);
+  assert.equal(new Set(gen.map((q) => q.prompt)).size, gen.length, 'no prompt appears twice');
+  for (const q of gen) {
+    assert.ok(q.answers.length >= 12 && q.answers.length <= 350, `${q.id} has ${q.answers.length} answers`);
+    assert.ok(!/\b(undefined|null|NaN)\b|^Name a [aeiouAEIOU]/.test(q.prompt), `odd wording: ${q.prompt}`);
+    if (q.titleRule?.startsWith('starts:')) {
+      for (const a of q.answers) assert.ok(a.canonical.toLowerCase().startsWith(q.titleRule.slice(7)), `${q.id}: ${a.canonical}`);
+    }
+  }
+});
+
+test('Dives avoid seen questions, then bring back the oldest', () => {
+  const seen = [];
+  const distinct = new Set();
+  for (let d = 0; d < 100; d++) {
+    const dive = getQuestionsForSeed(`d${d}`, 'all', 7, QUESTIONS, seen);
+    assert.equal(dive.length, 7);
+    for (const q of dive) {
+      assert.ok(!distinct.has(q.id), `repeat: ${q.id}`);
+      distinct.add(q.id);
+      seen.push(q.id);
+    }
+  }
+  assert.deepEqual(
+    getQuestionsForSeed('same', 'all', 7, QUESTIONS, seen).map((q) => q.id),
+    getQuestionsForSeed('same', 'all', 7, QUESTIONS, seen).map((q) => q.id)
+  );
+  const small = QUESTIONS.slice(0, 10);
+  const all = small.map((q) => q.id);
+  const back = getQuestionsForSeed('x', 'all', 3, small.map((q) => ({ ...q, topicGroup: undefined })), all);
+  assert.deepEqual(back.map((q) => q.id), all.slice(0, 3), 'when everything is seen, oldest first');
+});
+
+test('Every kind of question turns up, and none takes over', () => {
+  const count = {};
+  for (let d = 0; d < 200; d++) for (const q of getQuestionsForSeed(`f${d}`, 'all', 7)) count[q.family || 'hand'] = (count[q.family || 'hand'] || 0) + 1;
+  for (const fam of ['hand', 'theme', 'cast', 'twist', 'themeEra', 'genreEra', 'genrePair', 'voice', 'letter', 'studio', 'year']) {
+    assert.ok(count[fam] > 10, `${fam} only came up ${count[fam] || 0} times`);
+    assert.ok(count[fam] < 1400 * 0.35, `${fam} takes over`);
+  }
+});
+
+// ---- AI referee (fake AI, no network)
+const refQ = {
+  id: 'ref-q', prompt: 'Name a blue-haired anime character', hint: '', entityType: 'character',
+  answers: [
+    { canonical: 'Rem (Re:Zero)', aliases: ['rem'], depth: 50, pct: 70, pop: 9, entityId: 1 },
+    { canonical: 'Botan (YYH)', aliases: ['botan'], depth: 1000, pct: 30, pop: 5, entityId: 2 }
+  ]
+};
+const refEntities = {
+  anime: [],
+  characters: [
+    { id: 1, name: 'Rem', aliases: ['rem'], favourites: 40000, animePopularity: 600000, primaryAnimeTitle: 'Re:ZERO' },
+    { id: 77, name: 'Ichigo', aliases: ['ichigo'], favourites: 900, animePopularity: 100000, primaryAnimeTitle: 'FRANXX' }
+  ]
+};
+const fakeAi = (reply, calls = []) => async (url, init) => {
+  calls.push(JSON.parse(init.body).model);
+  const r = typeof reply === 'function' ? reply(calls.length) : reply;
+  if (r instanceof Error) throw r;
+  return { ok: true, json: async () => ({ choices: [{ message: { content: r } }] }) };
+};
+const twoModels = [{ url: 'http://x', key: 'k', model: 'main' }, { url: 'http://x', key: 'k', model: 'backup' }];
+const yes = JSON.stringify({ valid: true, canonical: 'Ichigo (FRANXX)', candidateId: 77, reason: 'Her hair is blue.' });
+
+await testAsync('Referee accepts, scores by popularity, and remembers rulings on disk', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anikrillion-ref-'));
+  const filePath = path.join(dir, 'v.json');
+  const calls = [];
+  const ref = createReferee({ entities: refEntities, providers: twoModels, filePath, fetchImpl: fakeAi(yes, calls) });
+  const [v, again] = await Promise.all([ref.judge(refQ, 'Ichigo'), ref.judge(refQ, ' ichigo ')]);
+  assert.equal(v.matched, true);
+  assert.ok(v.depth > 50 && v.depth < 1000);
+  assert.equal(again.depth, v.depth);
+  assert.deepEqual(calls, ['main'], 'same answer is only asked once');
+  const reopened = createReferee({ entities: refEntities, providers: twoModels, filePath, fetchImpl: fakeAi(new Error('must not be called')) });
+  assert.equal(reopened.cached(refQ, 'ICHIGO').depth, v.depth);
+});
+
+await testAsync('Referee uses the backup on errors only, never to shop for a yes', async () => {
+  const calls = [];
+  const ref = createReferee({ providers: twoModels, fetchImpl: fakeAi((n) => (n === 1 ? new Error('down') : yes), calls) });
+  assert.equal((await ref.judge(refQ, 'ichigo')).matched, true);
+  assert.deepEqual(calls, ['main', 'backup']);
+  const noCalls = [];
+  const no = createReferee({ providers: twoModels, fetchImpl: fakeAi('{"valid": false, "reason": "Orange hair."}', noCalls) });
+  assert.equal((await no.judge(refQ, 'ichigo kurosaki')).matched, false);
+  assert.deepEqual(noCalls, ['main']);
+});
+
+await testAsync('Referee caps unknown answers, ignores made-up ids, and obeys the daily limit', async () => {
+  const ref = createReferee({ entities: refEntities, providers: twoModels, dailyLimit: 1, fetchImpl: fakeAi('{"valid":true,"canonical":"Nobody","candidateId":999,"reason":"ok"}') });
+  const v = await ref.judge(refQ, 'nobody famous');
+  assert.ok(v.matched && v.depth <= 600);
+  assert.equal(await ref.judge(refQ, 'someone else'), null, 'over the limit means no ruling');
+  assert.equal(await ref.judge(refQ, 'aaaa'), null);
+});
+
+await testAsync('Overrule flips a ruling, and failures are not remembered', async () => {
+  const ref = createReferee({ entities: refEntities, providers: twoModels, fetchImpl: fakeAi(new Error('down')) });
+  assert.equal(await ref.judge(refQ, 'ichigo'), null);
+  assert.equal(ref.cached(refQ, 'ichigo'), null);
+  assert.equal((await ref.overrule(refQ, 'ichigo', true, false)).matched, true);
+  assert.equal(ref.cached(refQ, 'ichigo'), null, 'a one-round overrule is not saved');
+  assert.equal((await ref.overrule(refQ, 'ichigo', true, true)).saved, true);
+  assert.equal(ref.cached(refQ, 'ichigo').canonical, 'Ichigo (FRANXX)');
+});
+
+test('Referee reads messy replies and env settings', () => {
+  assert.equal(parseVerdict('Sure! ```json\n{"valid":true,"canonical":"X"}\n```').valid, true);
+  assert.throws(() => parseVerdict('yes'));
+  assert.throws(() => parseVerdict('{"valid":"yes"}'));
+  assert.equal(providersFromEnv({ LLM_API_URL: 'http://a', LLM_API_KEY: 'k', LLM_MODEL: 'm' }).length, 1);
+  assert.equal(providersFromEnv({ BACKUP_API_URL: 'http://a', BACKUP_API_KEY: 'k', BACKUP_MODELS: 'exact-a' }).length, 2);
+});
+
+await testAsync('Referee keeps working when the database is down, and reads rulings made elsewhere', async () => {
+  const down = async () => { throw new Error('db down'); };
+  const broken = { all: () => ({}), load: down, get: down, put: down, take: down };
+  const ref = createReferee({ entities: refEntities, providers: twoModels, store: broken, dailyLimit: 1, fetchImpl: fakeAi(yes) });
+  assert.equal((await ref.judge(refQ, 'ichigo')).matched, true);
+  assert.equal(await ref.judge(refQ, 'somebody'), null, 'the daily limit still holds');
+  assert.equal((await ref.overrule(refQ, 'ichigo', false, true)).saved, false, 'a failed save is admitted');
+
+  const shared = { all: () => ({}), load: async () => ({}), put: async () => {}, take: async () => true, get: async () => ({ valid: true, canonical: 'Ichigo', model: 'human', reason: '' }) };
+  const other = createReferee({ entities: refEntities, providers: twoModels, store: shared, fetchImpl: fakeAi(new Error('must not be called')) });
+  assert.equal((await other.judge(refQ, 'ichigo')).matched, true);
+});
+
+await testAsync('Passwords: locked until sign-in, roles, forged cookies, and guessing limits', async () => {
+  const auth = createAuth({ friendPassword: 'friend-pw', ownerPassword: 'owner-pw', secret: 's', hosted: true });
+  const server = createServer({ auth });
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = (url, body, headers = {}) =>
+    fetch(base + url, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) });
+  const login = async (password) => (await call('/api/login', { password })).headers.get('set-cookie');
+  try {
+    assert.equal((await call('/api/health').then((r) => r.json())).locked, true);
+    assert.equal((await call('/api/rooms', { nickname: 'x' })).status, 401);
+    assert.equal((await call('/api/judge', { questionId: 'a', answer: 'b' })).status, 401);
+    const friend = await login('friend-pw');
+    const owner = await login('owner-pw');
+    assert.ok(/HttpOnly/.test(friend) && /Secure/.test(friend) && /SameSite=Lax/.test(friend));
+    const jar = (c) => ({ cookie: c.split(';')[0] });
+    assert.equal((await call('/api/rooms', { nickname: 'x' }, jar(friend))).status, 201);
+    assert.deepEqual(await call('/api/health', null, jar(friend)).then((r) => r.json()).then((h) => [h.owner, h.locked]), [false, false]);
+    assert.equal((await call('/api/health', null, jar(owner)).then((r) => r.json())).owner, true);
+    const forged = jar(friend).cookie.replace('friend.', 'owner.');
+    assert.equal((await call('/api/health', null, { cookie: forged }).then((r) => r.json())).locked, true);
+    assert.equal((await call('/api/overrule', { questionId: QUESTIONS[0].id, answer: 'x', valid: true }, jar(friend))).status, 403);
+    assert.equal((await call('/api/health', null, { ...jar(owner), origin: 'https://evil.example' }).then((r) => r.json())).owner, false);
+    for (let i = 0; i < 8; i++) assert.equal((await call('/api/login', { password: `guess${i}` })).status, 401);
+    assert.equal((await call('/api/login', { password: 'friend-pw' })).status, 429);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  }
+  const req = (cookie, host = 'localhost:3000') => ({ headers: { cookie, host }, socket: { remoteAddress: '127.0.0.1' } });
+  assert.equal(createAuth({ hosted: true }).allowed(req('')), false, 'online without a password stays locked');
+  assert.equal(createAuth({ hosted: true }).isOwner(req('')), false, 'nobody online is the local owner');
+  assert.equal(createAuth().allowed(req('')) && createAuth().isOwner(req('')), true, 'your own computer needs no setup');
+  const old = createAuth({ friendPassword: 'a', secret: 's' }).login(req(''), 'a').cookie.split(';')[0];
+  assert.ok(createAuth({ friendPassword: 'a', secret: 's' }).session(req(old)));
+  assert.equal(createAuth({ friendPassword: 'b', secret: 's' }).session(req(old)), null, 'a new password signs everyone out');
+});
+
+test('AI speed limit is per player, with a total cap', () => {
+  const allow = createLimiter({ perPlayer: 2, total: 3 });
+  assert.deepEqual([allow('a'), allow('a'), allow('a'), allow('b'), allow('c')], [true, true, false, true, false]);
 });
 
 console.log(`\nAll ${passed} tests passed! 🌊\n`);

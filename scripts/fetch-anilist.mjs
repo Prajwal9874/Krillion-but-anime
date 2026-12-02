@@ -35,6 +35,7 @@ query FetchAnimePage($page: Int!, $perPage: Int!) {
       format
       episodes
       seasonYear
+      countryOfOrigin
       source
       popularity
       favourites
@@ -264,6 +265,7 @@ export function normalizeRawToEntities(rawMediaList) {
       format: m.format || null,
       episodes: m.episodes ?? null,
       seasonYear: m.seasonYear ?? null,
+      countryOfOrigin: m.countryOfOrigin || null,
       source: m.source || null,
       popularity: m.popularity || 0,
       favourites: m.favourites || 0,
@@ -449,7 +451,7 @@ export async function runIngestion({
       rawDump.lastPage = page;
       rawDump.hasNextPage = Boolean(pageObj?.pageInfo?.hasNextPage);
       rawDump.updatedAt = new Date().toISOString();
-      fs.writeFileSync(rawPath, JSON.stringify(rawDump, null, 2));
+      fs.writeFileSync(rawPath, JSON.stringify(rawDump));
 
       if (!rawDump.hasNextPage || rawDump.media.length >= targetCount) break;
       page += 1;
@@ -466,7 +468,7 @@ export async function runIngestion({
 
   console.log(`🔧 Normalizing ${rawDump.media.length} anime into data/entities.json...`);
   const entities = normalizeRawToEntities(rawDump.media);
-  fs.writeFileSync(entitiesPath, JSON.stringify(entities, null, 2));
+  fs.writeFileSync(entitiesPath, JSON.stringify(entities));
   console.log('✅ Entities saved:', entities.meta.counts);
   return entities;
 }

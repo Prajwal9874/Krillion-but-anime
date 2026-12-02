@@ -1,19 +1,21 @@
 import { PACKS, QUESTIONS } from './data/questions.js';
-import { DIVE_BUDDIES, TIERS, getTierForDepth, getZoneForTotalDepth, getOverallRank } from './data/buddies.js';
+import { DIVE_BUDDIES, OCEAN_ZONES, TIERS, getTierForDepth, getZoneForTotalDepth, getOverallRank } from './data/buddies.js';
 import {
   matchAnswer,
+  normalizeText,
   getTodayDateStr,
   getArchiveDates,
   getDiveNumber,
   getDailyQuestions,
   getQuestionsForSeed,
-  getSurfaceAndAbyss,
   encodeChallenge,
   decodeChallenge
 } from './engine/matcher.js';
 import { sound } from './engine/audio.js';
-import { loadSave, writeSave, recordDiveCompletion } from './engine/storage.js';
+import { loadSave, writeSave, recordDiveCompletion, loadSeen, markSeen } from './engine/storage.js';
 import { initOceanCanvas } from './ui/particles.js';
+import { spriteImg } from './ui/sprites.js';
+import { celebrate, cancelCelebration } from './ui/celebrate.js';
 
 const mainView = document.getElementById('main-view');
 const modalBackdrop = document.getElementById('modal-backdrop');
@@ -25,6 +27,8 @@ const oceanCanvas = initOceanCanvas(document.getElementById('ocean-canvas'));
 const state = {
   save: loadSave(),
   liveServerAvailable: false,
+  isOwner: false, // may save permanent overrules
+  locked: false, // the game wants a password
   view: 'home', // 'home' | 'dive' | 'catch' | 'room' | 'archive'
   // Solo / Challenge dive state
   solo: null,
@@ -58,11 +62,8 @@ function showToast(msg) {
   }, 3200);
 }
 
-function updateOceanTheme(totalDepth = 0, questionCount = 7) {
-  const zone = getZoneForTotalDepth(totalDepth, questionCount);
-  document.documentElement.style.setProperty('--ocean-top', zone.skyTop);
-  document.documentElement.style.setProperty('--ocean-bottom', zone.skyBottom);
-  document.documentElement.style.setProperty('--zone-accent', zone.accent);
+function updateOceanTheme(totalDepth = 0, questionCount = 7, scene = 'page') {
+  oceanCanvas.setScene(scene);
   oceanCanvas.setDepth(totalDepth, questionCount * 1000);
 }
 
@@ -70,13 +71,15 @@ function syncHeader() {
   state.save = loadSave();
   const buddy = getBuddy(state.save.selectedBuddyId);
   document.getElementById('streak-val').textContent = state.save.streak;
-  document.getElementById('header-buddy-emoji').textContent = buddy.emoji;
+  document.getElementById('header-buddy').innerHTML = spriteImg(buddy.id, 24);
+  oceanCanvas.setDiver(buddy.id);
   document.getElementById('header-nickname').textContent = state.save.nickname;
-  document.getElementById('sound-btn').textContent = state.save.muted ? '🔇' : '🔊';
+  document.getElementById('sound-btn').textContent = state.save.muted ? 'sound off' : 'sound on';
   sound.setMuted(state.save.muted);
 }
 
 function clearTimers() {
+  cancelCelebration();
   if (state.timerInterval) {
     clearInterval(state.timerInterval);
     state.timerInterval = null;
@@ -122,30 +125,26 @@ function closeModal() {
 function openHelpModal() {
   modalCard.innerHTML = `
     <div class="section-head">
-      <h2 class="section-title">🫧 How to Play Anikrillion</h2>
+      <h2 class="section-title">How to play</h2>
       <button class="btn btn-ghost btn-sm" id="close-modal-btn" type="button">Close</button>
     </div>
-    <p class="muted-text">
-      Inspired by <strong>Krillion</strong>, Anikrillion flips anime trivia upside down:
-      <strong>the rarer your correct answer, the deeper your diver plunges!</strong>
-    </p>
     <div class="mini-panel">
-      <div class="mini-panel-title">The Rules</div>
-      <ul style="padding-left: 18px; display: grid; gap: 8px; line-height: 1.45;">
-        <li>Each dive has <strong>7 open-ended anime prompts</strong> with a <strong>30-second</strong> timer — no multiple choice!</li>
-        <li><strong>Avoid Surface Traps:</strong> Typing the first obvious answer everyone picks (like <em>Naruto</em> or <em>Gojo</em>) keeps you shallow (50m–220m).</li>
-        <li><strong>Hunt Deep Cuts:</strong> Niche, obscure, but valid answers sink up to <strong>1,000m</strong> per question (<strong>7,000m</strong> max!).</li>
-        <li><strong>English, Romaji & Minor Typos Count:</strong> Both <em>Attack on Titan</em> and <em>Shingeki no Kyojin</em> (or <em>AoT</em>) are accepted.</li>
-        <li><strong>Play With Friends:</strong> Host a <strong>Live Party Room</strong> to dive simultaneously, or send a <strong>Friend Challenge Link</strong> after any solo dive!</li>
+      <ul>
+        <li>7 anime prompts per dive. 30 seconds each.</li>
+        <li>Name one thing that fits. There are no choices to pick from.</li>
+        <li>Rare answers sink you deep, up to 1,000m. Obvious ones float.</li>
+        <li>English, romaji, short names and small typos all count.</li>
+        <li>If your answer isn't on our list, an AI referee checks it. Guess as often as you like until time runs out.</li>
+        <li>A perfect dive reaches the trench floor at 7,000m.</li>
       </ul>
     </div>
     <div class="mini-panel">
-      <div class="mini-panel-title">Depth Tiers</div>
+      <div class="mini-panel-title">How deep you can go</div>
       <div style="display: grid; gap: 6px;">
         ${TIERS.map(
           (t) => `
           <div class="mini-row">
-            <span>${t.emoji} <strong style="color:${t.color}">${escapeHtml(t.name)}</strong> (${escapeHtml(t.subtitle)})</span>
+            <span><strong style="color:${t.color}">${escapeHtml(t.name)}</strong> (${escapeHtml(t.subtitle)})</span>
             <span class="mono">${t.min === 0 ? '0m' : `${t.min}–${t.max}m`}</span>
           </div>`
         ).join('')}
@@ -160,7 +159,7 @@ function openBuddiesModal() {
   const save = loadSave();
   modalCard.innerHTML = `
     <div class="section-head">
-      <h2 class="section-title">🦐 Diver Profile & Buddies</h2>
+      <h2 class="section-title">Your diver</h2>
       <button class="btn btn-ghost btn-sm" id="close-modal-btn" type="button">Done</button>
     </div>
     <div>
@@ -173,13 +172,14 @@ function openBuddiesModal() {
     <div class="compare-cols">
       <div class="mini-panel">
         <div class="mini-panel-title">Best 7-Q Dive</div>
-        <div class="mono" style="font-size:1.3rem;font-weight:800;color:#7dd3fc;">${save.bestDepth.toLocaleString()}m</div>
+        <div class="mono" style="font-size:27px;color:#7dd3fc;">${save.bestDepth.toLocaleString()}m</div>
       </div>
       <div class="mini-panel">
         <div class="mini-panel-title">Anikrillion Hits (900m+)</div>
-        <div class="mono" style="font-size:1.3rem;font-weight:800;color:#f472b6;">${save.krillionHits} 👑</div>
+        <div class="mono" style="font-size:27px;color:#f472b6;">${save.krillionHits}</div>
       </div>
     </div>
+    ${state.isOwner || !state.liveServerAvailable ? '' : '<button id="owner-btn" class="link-btn" type="button" style="justify-self:start;text-align:left">Own this game? Sign in as owner</button>'}
     <div>
       <div class="field-label">Select Your Dive Buddy (${save.unlockedBuddies.length}/${DIVE_BUDDIES.length} Unlocked)</div>
       <div class="buddy-grid">
@@ -189,9 +189,9 @@ function openBuddiesModal() {
           return `
             <button type="button" class="buddy-tile ${selected ? 'selected' : ''} ${unlocked ? '' : 'locked'}"
               data-buddy-id="${b.id}" ${unlocked ? '' : 'disabled'}>
-              <span style="font-size:2rem;">${unlocked ? b.emoji : '🔒'}</span>
-              <strong style="font-size:0.9rem;">${escapeHtml(b.name)}</strong>
-              <span style="font-size:0.74rem;color:var(--text-muted);">${escapeHtml(unlocked ? b.title : b.unlockHint)}</span>
+              ${spriteImg(b.id, 48)}
+              <span>${escapeHtml(b.name)}</span>
+              <small>${escapeHtml(unlocked ? b.title : b.unlockHint)}</small>
             </button>
           `;
         }).join('')}
@@ -200,6 +200,18 @@ function openBuddiesModal() {
   `;
   modalBackdrop.classList.remove('hidden');
   document.getElementById('close-modal-btn').onclick = closeModal;
+
+  const ownerBtn = document.getElementById('owner-btn');
+  if (ownerBtn) {
+    ownerBtn.onclick = () => {
+      closeModal();
+      if (state.room) leaveRoomConnection();
+      clearTimers();
+      state.solo = null;
+      state.view = 'home';
+      renderGate();
+    };
+  }
 
   document.getElementById('save-nick-btn').onclick = () => {
     const val = document.getElementById('profile-nick-input').value.trim().slice(0, 18) || 'OtakuDiver';
@@ -231,116 +243,69 @@ function renderHome(prefillRoomCode = '') {
   clearTimers();
   state.view = 'home';
   state.solo = null;
-  updateOceanTheme(0, 7);
+  updateOceanTheme(0, 7, 'home');
+  window.scrollTo(0, 0);
 
   const today = getTodayDateStr();
   const diveNum = getDiveNumber(today);
   const save = loadSave();
   const dailyDone = Boolean(save.dailyRecords[today]);
 
+  const live = state.liveServerAvailable;
   mainView.innerHTML = `
-    <section class="hero-grid">
-      <div class="card hero-card">
-        <div>
-          <div class="hero-eyebrow">🌊 Daily Anime Dive #${diveNum} &bull; ${today}</div>
-          <h1 class="hero-title">Sink deeper with <span class="hl">rarer anime picks</span>.</h1>
-          <p class="hero-desc" style="margin-top:10px;">
-            7 open-ended anime questions. 30 seconds each. Mainstream answers stay at the surface — deep-cut otaku knowledge plunges straight into the abyss.
-          </p>
-        </div>
+    <section class="surface">
+      <h1 class="logo" aria-label="Anikrillion">${[...'ANIKRILLION'].map((c, i) => `<span aria-hidden="true" style="--i:${i}">${c}</span>`).join('')}</h1>
+      <p class="logo-sub">the daily anime dive</p>
+      <p class="logo-desc">7 prompts · 30 seconds each · rarer answers sink deeper</p>
 
-        <div class="tier-strip">
-          ${TIERS.slice(1).map((t) => `
-            <span class="tier-chip" style="background:${t.bg}; color:${t.color}; border-color:${t.color}44;">
-              ${t.emoji} ${escapeHtml(t.name)}
-            </span>
-          `).join('')}
-        </div>
-
-        <div class="hero-actions">
-          ${
-            dailyDone
-              ? `<button id="view-daily-btn" class="btn btn-primary" type="button">📊 View Today's Catch (${save.dailyRecords[today].totalDepth.toLocaleString()}m)</button>`
-              : `<button id="play-daily-btn" class="btn btn-primary" type="button">🤿 Dive Today's Daily (#${diveNum})</button>`
-          }
-          <button id="play-unlimited-btn" class="btn btn-ghost" type="button">♾️ Unlimited Dive</button>
-        </div>
-      </div>
-
-      <div class="card friends-card">
-        <div>
-          <div class="section-head">
-            <h2 class="section-title">👥 Play With Friends</h2>
-            <span class="status-badge ${state.liveServerAvailable ? '' : 'offline'}">
-              ${state.liveServerAvailable ? '● Live Rooms Ready' : 'Static Mode'}
-            </span>
+      <div class="descend">
+        ${
+          dailyDone
+            ? `<button id="view-daily-btn" class="begin-btn" type="button">See today's catch: ${save.dailyRecords[today].totalDepth.toLocaleString()}m</button>`
+            : `<button id="play-daily-btn" class="begin-btn" type="button"><i>▼</i>Begin descent<i>▼</i></button>`
+        }
+        <div class="descend-row">
+          <span>dive #${diveNum} · ${countUnseen().toLocaleString()} new prompts left</span>
+          <div>
+            <button id="mode-archive" class="btn btn-sm" type="button">Archive</button>
+            <button id="mode-packs" class="btn btn-sm" type="button">Themed packs</button>
+            <button id="play-unlimited-btn" class="btn btn-sm" type="button">Unlimited</button>
           </div>
-          <p class="muted-text" style="margin-top:8px; font-size:0.92rem; line-height:1.45;">
-            ${
-              state.liveServerAvailable
-                ? 'Launch a real-time submarine lobby! Friends join with a 4-letter code and plunge through the exact same prompts together.'
-                : 'Start the Node server (<code>npm start</code>) for live rooms, or play any solo dive and send a <strong>Challenge Friend Link</strong>!'
-            }
-          </p>
-        </div>
-
-        <div style="display:grid; gap:10px;">
-          <button id="host-room-btn" class="btn btn-pink" type="button" ${state.liveServerAvailable ? '' : 'disabled'}>
-            🚀 Create Live Party Room
-          </button>
-          <form id="join-room-form" class="join-row">
-            <input id="join-code-input" class="input code-input" maxlength="6" placeholder="CODE"
-              value="${escapeHtml(prefillRoomCode)}" ${state.liveServerAvailable ? '' : 'disabled'} />
-            <button class="btn btn-ghost" type="submit" style="flex:1;" ${state.liveServerAvailable ? '' : 'disabled'}>
-              Join Room
-            </button>
-          </form>
         </div>
       </div>
     </section>
 
-    <section class="modes-grid">
-      <button id="mode-unlimited" class="mode-tile" type="button">
-        <span class="mode-icon">♾️</span>
-        <span class="mode-name">Unlimited Practice</span>
-        <span class="mode-desc">Fresh randomized 7-question anime dives from all ${QUESTIONS.length} prompts, plus shareable Friend Duel links.</span>
-      </button>
-
-      <button id="mode-archive" class="mode-tile" type="button">
-        <span class="mode-icon">📅</span>
-        <span class="mode-name">Daily Archive</span>
-        <span class="mode-desc">Missed a day? Replay the last 14 Daily Anime Dives and track your depths.</span>
-      </button>
-
-      <button id="mode-buddies" class="mode-tile" type="button">
-        <span class="mode-icon">🐚</span>
-        <span class="mode-name">Dive Buddies (${save.unlockedBuddies.length}/${DIVE_BUDDIES.length})</span>
-        <span class="mode-desc">Collect anime ocean buddies by hitting Deep Cuts, streaks, and multiplayer dives.</span>
-      </button>
+    <section class="home-block">
+      <h2 class="section-title">Dive with friends</h2>
+      <p>${
+        live
+          ? 'Open a room and share its code. Everyone gets the same prompts at the same time.'
+          : 'Live rooms need the game server (npm start). You can still challenge a friend after any dive.'
+      }</p>
+      <div class="friend-row">
+        <button id="host-room-btn" class="btn btn-pink" type="button" ${live ? '' : 'disabled'}>Open a room</button>
+        <form id="join-room-form" class="join-row">
+          <input id="join-code-input" class="input code-input" maxlength="6" placeholder="CODE" aria-label="Room code"
+            value="${escapeHtml(prefillRoomCode)}" ${live ? '' : 'disabled'} />
+          <button class="btn" type="submit" ${live ? '' : 'disabled'}>Join</button>
+        </form>
+      </div>
     </section>
 
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title">🎯 Themed Anime Packs</h2>
-        <span class="muted-text" style="font-size:0.85rem;">${QUESTIONS.length} curated prompts &bull; 30s per round</span>
-      </div>
-      <div class="packs-grid">
+    <section class="home-block" id="packs">
+      <h2 class="section-title">Themed packs</h2>
+      <div class="packs-list">
         ${Object.values(PACKS)
           .filter((p) => p.id !== 'all')
-          .map((p) => {
-            const qCount = QUESTIONS.filter((q) => q.pack === p.id).length;
-            return `
-              <button class="pack-card" type="button" data-pack="${p.id}">
-                <div style="font-size:1.5rem;">${p.icon}</div>
-                <strong style="font-size:1rem;">${escapeHtml(p.name)}</strong>
-                <span class="muted-text" style="font-size:0.82rem; line-height:1.35;">${escapeHtml(p.description)}</span>
-                <div class="pack-meta">
-                  <span>${qCount} prompts</span>
-                  <span style="color:${p.accent}; font-weight:700;">Dive &rarr;</span>
-                </div>
-              </button>
-            `;
-          })
+          .map(
+            (p) => `
+              <button class="pack-row" type="button" data-pack="${p.id}">
+                <i style="--c:${p.accent}"></i>
+                <span class="name">${escapeHtml(p.name)}</span>
+                <span class="count">${QUESTIONS.filter((q) => q.pack === p.id).length} prompts</span>
+                <span class="desc">${escapeHtml(p.description)}</span>
+              </button>`
+          )
           .join('')}
       </div>
     </section>
@@ -354,12 +319,11 @@ function renderHome(prefillRoomCode = '') {
 
   document.getElementById('play-unlimited-btn').onclick = () =>
     startSoloDive({ mode: 'unlimited', pack: 'all', seed: `unl-${Date.now()}-${Math.random()}` });
-  document.getElementById('mode-unlimited').onclick = () =>
-    startSoloDive({ mode: 'unlimited', pack: 'all', seed: `unl-${Date.now()}-${Math.random()}` });
+  document.getElementById('mode-packs').onclick = () =>
+    document.getElementById('packs').scrollIntoView({ behavior: 'smooth' });
   document.getElementById('mode-archive').onclick = renderArchive;
-  document.getElementById('mode-buddies').onclick = openBuddiesModal;
 
-  mainView.querySelectorAll('.pack-card[data-pack]').forEach((btn) => {
+  mainView.querySelectorAll('.pack-row[data-pack]').forEach((btn) => {
     btn.onclick = () => {
       const pack = btn.getAttribute('data-pack');
       startSoloDive({ mode: 'pack', pack, seed: `pack-${pack}-${Date.now()}-${Math.random()}` });
@@ -380,8 +344,15 @@ function renderHome(prefillRoomCode = '') {
   }
 }
 
+function countUnseen() {
+  const seen = new Set(loadSeen());
+  return QUESTIONS.filter((q) => !seen.has(q.id)).length;
+}
+
 function renderArchive() {
   state.view = 'archive';
+  updateOceanTheme(0, 7);
+  window.scrollTo(0, 0);
   const dates = getArchiveDates(14);
   const save = loadSave();
 
@@ -389,26 +360,21 @@ function renderArchive() {
     <div class="card">
       <div class="section-head" style="margin-bottom:16px;">
         <div>
-          <h2 class="section-title">📅 Daily Dive Archive</h2>
-          <p class="muted-text" style="font-size:0.9rem;margin-top:4px;">Replay any of the past 14 daily anime dives.</p>
+          <h2 class="section-title">Archive</h2>
+          <p class="muted-text" style="margin-top:4px;">The last 14 daily dives.</p>
         </div>
-        <button id="back-home-btn" class="btn btn-ghost btn-sm" type="button">&larr; Back</button>
+        <button id="back-home-btn" class="btn btn-ghost btn-sm" type="button">Back</button>
       </div>
-      <div class="packs-grid">
+      <div class="archive-grid">
         ${dates
           .map((dt) => {
             const num = getDiveNumber(dt);
             const rec = save.dailyRecords[dt];
             return `
-              <button class="pack-card" type="button" data-archive-date="${dt}">
-                <div class="section-head">
-                  <span class="mono" style="font-weight:700;color:#7dd3fc;">#${num}</span>
-                  <span style="font-size:0.78rem;color:var(--text-muted);">${dt}</span>
-                </div>
-                <strong style="margin-top:4px;">${rec ? `${rec.totalDepth.toLocaleString()}m` : 'Unplayed Dive'}</strong>
-                <span class="muted-text" style="font-size:0.8rem;">
-                  ${rec ? 'Completed — View Catch' : '7 Anime Prompts &bull; Dive now'}
-                </span>
+              <button class="log-tile ${rec ? 'done' : ''}" type="button" data-archive-date="${dt}">
+                <span class="num">#${num}</span>
+                <span class="muted-text">${dt}</span>
+                <span>${rec ? `${rec.totalDepth.toLocaleString()}m` : 'not played'}</span>
               </button>
             `;
           })
@@ -435,8 +401,10 @@ function openStoredDailyCatch(dateStr) {
   const rec = save.dailyRecords[dateStr];
   if (!rec) return;
   const questions = getDailyQuestions(dateStr, 7);
-  const results = questions.map((q, idx) => {
+  const results = questions.map((planned, idx) => {
     const r = rec.results[idx] || {};
+    // The question bank may have changed since; show what was really asked
+    const q = QUESTIONS.find((x) => x.id === r.questionId) || planned;
     return {
       question: q,
       questionId: q.id,
@@ -465,6 +433,15 @@ function openStoredDailyCatch(dateStr) {
 // =========================================================
 // SOLO & CHALLENGE DIVE GAMEPLAY
 // =========================================================
+/** A challenge must ask exactly what the challenger was asked, whatever either player has seen. */
+function getChallengeQuestions(data, seed, pack, count) {
+  const ids = Array.isArray(data.q) ? data.q : [];
+  const exact = ids.map((id) => QUESTIONS.find((q) => q.id === id)).filter(Boolean);
+  if (exact.length && exact.length === ids.length) return exact;
+  if (ids.length) showToast('Some questions in this challenge are gone, so you get similar ones.');
+  return getQuestionsForSeed(seed, pack, count);
+}
+
 function startSoloDive({ mode, dateStr = null, pack = 'all', seed = null, challengeData = null }) {
   clearTimers();
   const effectiveSeed =
@@ -476,7 +453,9 @@ function startSoloDive({ mode, dateStr = null, pack = 'all', seed = null, challe
   const questions =
     mode === 'daily'
       ? getDailyQuestions(dateStr, count)
-      : getQuestionsForSeed(effectiveSeed, effectivePack, count);
+      : challengeData
+        ? getChallengeQuestions(challengeData, effectiveSeed, effectivePack, count)
+        : getQuestionsForSeed(effectiveSeed, effectivePack, count, QUESTIONS, loadSeen());
 
   state.solo = {
     mode,
@@ -496,130 +475,108 @@ function startSoloDive({ mode, dateStr = null, pack = 'all', seed = null, challe
   renderSoloQuestion();
 }
 
-function renderDepthGaugeHtml(totalDepth, questionCount, results = [], buddyEmoji = '🦐') {
-  const maxDepth = questionCount * 1000;
-  const pct = Math.max(4, Math.min(94, 4 + (totalDepth / maxDepth) * 90));
-  const zone = getZoneForTotalDepth(totalDepth, questionCount);
+const ZONE_SHORT = ['Sunlit', 'Twilight', 'Midnight', 'Abyss', 'Hadal'];
+function zoneShort(totalDepth, questionCount) {
+  return ZONE_SHORT[OCEAN_ZONES.indexOf(getZoneForTotalDepth(totalDepth, questionCount))];
+}
 
+function renderHud(totalDepth, questionCount, results = [], index = results.length) {
   return `
-    <aside class="card depth-gauge-card">
-      <div>
-        <div class="zone-label">CURRENT DEPTH</div>
-        <div class="depth-total">${totalDepth.toLocaleString()}m</div>
-        <div class="zone-label" style="color:${zone.accent}; font-weight:600; margin-top:2px;">${escapeHtml(zone.name)}</div>
+    <div class="hud">
+      <div class="hud-box">
+        <div class="hud-label">Depth</div>
+        <div class="hud-val"><span id="hud-depth">${totalDepth.toLocaleString()}</span>m</div>
       </div>
-
-      <div class="trench-track">
-        <div class="trench-markers">
-          <div class="trench-line">0m Surface</div>
-          <div class="trench-line">${Math.round(maxDepth * 0.25).toLocaleString()}m</div>
-          <div class="trench-line">${Math.round(maxDepth * 0.5).toLocaleString()}m</div>
-          <div class="trench-line">${Math.round(maxDepth * 0.75).toLocaleString()}m</div>
-          <div class="trench-line">${maxDepth.toLocaleString()}m Abyss</div>
-        </div>
-        <div class="diver-avatar" style="top:${pct}%;">
-          <div class="diver-bubble" style="border-color:${zone.accent};">${buddyEmoji}</div>
-        </div>
-      </div>
-
-      <div class="progress-dots">
+      <div class="pips hud-mid" role="img" aria-label="Prompt ${index + 1} of ${questionCount}">
         ${Array.from({ length: questionCount }, (_, i) => {
           const r = results[i];
-          const bg = r ? r.tier.color : 'rgba(255,255,255,0.12)';
-          return `<span class="p-dot" style="background:${bg};"></span>`;
+          const bg = r ? r.tier.color : i < index ? 'var(--cyan)' : '';
+          return `<span class="pip ${i === index ? 'now' : ''}" ${bg ? `style="background:${bg}"` : ''}></span>`;
         }).join('')}
       </div>
-    </aside>
+      <div class="hud-box">
+        <div class="hud-label">Zone</div>
+        <div class="hud-val zone" id="hud-zone">${zoneShort(totalDepth, questionCount)}</div>
+      </div>
+    </div>
   `;
+}
+
+function countUp(el, from, to, ms = 1100) {
+  const start = performance.now();
+  const step = (now) => {
+    if (!el.isConnected) return;
+    const k = Math.min(1, Math.max(0, now - start) / ms);
+    el.textContent = Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3))).toLocaleString();
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function renderTimer(seconds) {
+  return `<div class="sonar"><span id="timer-text" class="timer-text">${seconds}</span></div>`;
+}
+
+function paintTimer(remMs, totalMs) {
+  const sec = Math.ceil(remMs / 1000);
+  const text = document.getElementById('timer-text');
+  if (text) text.textContent = String(sec);
+  const bar = document.getElementById('timer-fill');
+  if (bar) bar.style.width = `${Math.min(1, remMs / totalMs) * 100}%`;
+  document.querySelector('.answer-dock')?.classList.toggle('urgent', sec <= 7);
+  if (sec !== state.lastTickSec && sec <= 7 && sec > 0) {
+    state.lastTickSec = sec;
+    sound.playTick(true);
+  }
 }
 
 function renderSoloQuestion() {
   clearTimers();
   const s = state.solo;
   const q = s.questions[s.index];
+  markSeen(q.id);
   const packInfo = PACKS[q.pack] || PACKS.all;
-  const buddy = getBuddy(state.save.selectedBuddyId);
-  updateOceanTheme(s.totalDepth, s.questions.length);
-
-  const duelPill = s.challengeData
-    ? `<span class="badge" style="border-color:#f472b666;color:#f9a8d4;">⚔️ Duel vs ${escapeHtml(s.challengeData.challenger)}</span>`
-    : '';
+  updateOceanTheme(s.totalDepth, s.questions.length, 'dive');
+  window.scrollTo(0, 0);
 
   mainView.innerHTML = `
-    <div class="dive-layout">
-      ${renderDepthGaugeHtml(s.totalDepth, s.questions.length, s.results, buddy.emoji)}
+    ${renderHud(s.totalDepth, s.questions.length, s.results)}
+    <section class="card prompt-card" id="stage-card">
+      <div class="prompt-meta">
+        <span>Prompt ${s.index + 1} of ${s.questions.length}</span>
+        <span>${escapeHtml(packInfo.name)}</span>
+        ${s.challengeData ? `<span>vs ${escapeHtml(s.challengeData.challenger)}</span>` : ''}
+      </div>
+      <h2 class="prompt-question">${escapeHtml(q.prompt)}</h2>
+      <p class="prompt-hint">${escapeHtml(q.hint)}</p>
+    </section>
 
-      <section class="card prompt-card">
-        <div class="prompt-header">
-          <div class="round-badges">
-            <span class="badge">Question ${s.index + 1} / ${s.questions.length}</span>
-            <span class="badge" style="color:${packInfo.accent};">${packInfo.icon} ${escapeHtml(packInfo.name)}</span>
-            ${duelPill}
-          </div>
-
-          <div class="timer-ring-wrap">
-            <svg width="62" height="62" viewBox="0 0 62 62">
-              <circle cx="31" cy="31" r="26" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="5"></circle>
-              <circle id="timer-arc" cx="31" cy="31" r="26" fill="none" stroke="#38bdf8" stroke-width="5"
-                stroke-linecap="round" stroke-dasharray="163.36" stroke-dashoffset="0"></circle>
-            </svg>
-            <span id="timer-text" class="timer-text">${s.timerSeconds}</span>
-          </div>
-        </div>
-
-        <div>
-          <h2 class="prompt-question">${escapeHtml(q.prompt)}</h2>
-          <p class="prompt-hint">${escapeHtml(q.hint)}</p>
-        </div>
-
-        <div id="stage-body">
-          <form id="answer-form" class="answer-form">
-            <input id="answer-input" class="input answer-input" autocomplete="off" autofocus
-              placeholder="Type your anime answer (the rarer, the deeper)..." maxlength="80" />
-            <button class="btn btn-primary" type="submit">Dive! 🤿</button>
+    <div class="answer-dock">
+      <div class="dock-inner" id="dock">
+        <div class="dock-row">
+          ${renderTimer(s.timerSeconds)}
+          <form id="answer-form">
+            <input id="answer-input" class="input answer-input" autocomplete="off" spellcheck="false" autofocus
+              placeholder="type one answer…" aria-label="Your answer" maxlength="80" />
+            <button class="btn btn-pink" type="submit">Dive</button>
           </form>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;">
-            <span class="muted-text" style="font-size:0.82rem;">Press Enter to submit. English, Romaji, and common abbreviations work!</span>
-            <button id="skip-btn" class="btn btn-ghost btn-sm" type="button">Skip (0m)</button>
-          </div>
         </div>
-      </section>
+        <div class="timer-bar"><b id="timer-fill"></b></div>
+        <div class="dock-foot">
+          <span id="dock-note" class="dock-note" role="status">English or romaji. Small typos are fine.</span>
+          <button id="skip-btn" class="link-btn" type="button">skip for 0m</button>
+        </div>
+      </div>
     </div>
   `;
 
   const inputEl = document.getElementById('answer-input');
   inputEl.focus();
 
-  const startMs = Date.now();
-  const totalMs = s.timerSeconds * 1000;
-  const circumference = 2 * Math.PI * 26;
-  const arcEl = document.getElementById('timer-arc');
-  const timerTextEl = document.getElementById('timer-text');
-
-  state.timerInterval = setInterval(() => {
-    const elapsed = Date.now() - startMs;
-    const remMs = Math.max(0, totalMs - elapsed);
-    const remSec = Math.ceil(remMs / 1000);
-    const ratio = remMs / totalMs;
-
-    if (arcEl) {
-      arcEl.style.strokeDashoffset = String(circumference * (1 - ratio));
-      arcEl.style.stroke = remSec <= 7 ? '#fb7185' : '#38bdf8';
-    }
-    if (timerTextEl) {
-      timerTextEl.textContent = String(remSec);
-      timerTextEl.classList.toggle('timer-urgent', remSec <= 7);
-    }
-
-    if (remSec !== state.lastTickSec && remSec <= 7 && remSec > 0) {
-      state.lastTickSec = remSec;
-      sound.playTick(true);
-    }
-
-    if (remMs <= 0) {
-      submitSoloAnswer(inputEl.value, true);
-    }
-  }, 100);
+  s.remMs = s.timerSeconds * 1000;
+  s.tries = [];
+  s.judging = false;
+  startSoloTimer();
 
   document.getElementById('answer-form').onsubmit = (e) => {
     e.preventDefault();
@@ -628,14 +585,100 @@ function renderSoloQuestion() {
   document.getElementById('skip-btn').onclick = () => submitSoloAnswer('', true);
 }
 
-function submitSoloAnswer(rawInput, isTimeoutOrSkip) {
+/** Counts down from whatever is left, so the clock can stop while the referee decides. */
+function startSoloTimer() {
   const s = state.solo;
-  if (!s || s.currentResult) return;
-  clearTimers();
+  const totalMs = s.timerSeconds * 1000;
+  let last = Date.now();
+  state.timerInterval = setInterval(() => {
+    const now = Date.now();
+    s.remMs = Math.max(0, s.remMs - (now - last));
+    last = now;
+    paintTimer(s.remMs, totalMs);
+    if (s.remMs <= 0) submitSoloAnswer(document.getElementById('answer-input')?.value, true);
+  }, 100);
+}
+
+function setDockNote(html, kind = '') {
+  const el = document.getElementById('dock-note');
+  if (!el) return;
+  el.className = `dock-note ${kind}`;
+  el.innerHTML = html;
+}
+
+function missNote(answer, { repeat, reason, checked }) {
+  const said = `"${escapeHtml(answer)}"`;
+  if (repeat) return `You already tried ${said}.`;
+  if (reason) return `${said} doesn't count. ${escapeHtml(reason)} <b>Try again!</b>`;
+  return `${said} ${checked ? "doesn't count." : "isn't on the list, and the referee couldn't check it."} <b>Try again!</b>`;
+}
+
+function setDockBusy(busy) {
+  const form = document.querySelector('.answer-dock form');
+  form?.querySelectorAll('input, button').forEach((el) => (el.disabled = busy));
+  document.querySelector('.answer-dock')?.classList.toggle('busy', busy);
+  const skip = document.getElementById('skip-btn');
+  if (skip) skip.disabled = busy;
+}
+
+async function askReferee(questionId, answer) {
+  if (!state.liveServerAvailable) return null;
+  try {
+    const res = await fetch('/api/judge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ questionId, answer }),
+      signal: AbortSignal.timeout(9000)
+    });
+    return res.ok ? (await res.json()).verdict : null;
+  } catch {
+    return null;
+  }
+}
+
+async function submitSoloAnswer(rawInput, isFinal) {
+  const s = state.solo;
+  if (!s || s.currentResult || s.judging) return;
 
   const q = s.questions[s.index];
-  const trimmed = String(rawInput || '').trim();
-  const res = isTimeoutOrSkip && !trimmed ? matchAnswer(q, '') : matchAnswer(q, trimmed);
+  let trimmed = String(rawInput || '').trim();
+  if (!trimmed && !isFinal) return; // Enter on an empty box does nothing; "skip" is the way out
+  clearTimers();
+
+  const sameTry = (t) => normalizeText(t.rawInput, true) === normalizeText(trimmed, true);
+  let res = matchAnswer(q, trimmed);
+  let verdict = null;
+
+  if (!res.matched && trimmed) {
+    const repeat = s.tries.find(sameTry);
+    if (!repeat) {
+      const round = s.index;
+      s.judging = true;
+      setDockBusy(true);
+      setDockNote('The referee is checking…');
+      verdict = await askReferee(q.id, trimmed);
+      // They may have left the dive while we waited
+      if (state.solo !== s || s.index !== round || state.view !== 'dive') return;
+      s.judging = false;
+      setDockBusy(false);
+      if (!verdict?.matched) s.tries.push({ rawInput: trimmed, reason: verdict?.reason || '' });
+    }
+    // Wrong answers don't end the round: the clock picks up where it stopped
+    if (!verdict?.matched && !isFinal) {
+      setDockNote(missNote(trimmed, repeat ? { repeat: true } : { reason: verdict?.reason, checked: Boolean(verdict) }), 'bad');
+      sound.playDepthResult(0);
+      oceanCanvas.react('miss');
+      const input = document.getElementById('answer-input');
+      input.focus();
+      input.select();
+      startSoloTimer();
+      return;
+    }
+  }
+
+  // Out of time: show the last real try
+  const lastTry = s.tries[s.tries.length - 1];
+  if (!res.matched && !verdict?.matched && lastTry) trimmed = lastTry.rawInput;
 
   const entry = {
     question: q,
@@ -646,65 +689,134 @@ function submitSoloAnswer(rawInput, isTimeoutOrSkip) {
     depth: res.depth,
     pct: res.pct,
     tier: res.tier,
-    matchType: res.matchType
+    matchType: res.matchType,
+    reason: verdict?.reason || (res.matched ? '' : lastTry?.reason || ''),
+    judged: Boolean(verdict),
+    tries: s.tries.map((t) => t.rawInput)
   };
+  if (verdict?.matched) {
+    Object.assign(entry, {
+      matched: true,
+      canonical: verdict.canonical,
+      depth: verdict.depth,
+      pct: verdict.pct,
+      tier: verdict.tier,
+      matchType: 'referee'
+    });
+  }
+  showSoloResult(entry);
+}
 
+function showSoloResult(entry) {
+  const s = state.solo;
+  const q = entry.question;
+  const trimmed = entry.rawInput;
   s.currentResult = entry;
   s.results.push(entry);
   s.totalDepth += entry.depth;
 
   sound.playDepthResult(entry.depth);
-  updateOceanTheme(s.totalDepth, s.questions.length);
+  oceanCanvas.react(entry.matched ? 'plunge' : 'miss');
+  updateOceanTheme(s.totalDepth, s.questions.length, 'dive');
 
-  // Update depth gauge live
-  const buddy = getBuddy(state.save.selectedBuddyId);
-  const layout = mainView.querySelector('.dive-layout');
-  if (layout) {
-    const temp = document.createElement('div');
-    temp.innerHTML = renderDepthGaugeHtml(s.totalDepth, s.questions.length, s.results, buddy.emoji);
-    layout.replaceChild(temp.firstElementChild, layout.firstElementChild);
+  // HUD: count the depth up and pop this round's pip
+  countUp(document.getElementById('hud-depth'), s.totalDepth - entry.depth, s.totalDepth);
+  document.getElementById('hud-zone').textContent = zoneShort(s.totalDepth, s.questions.length);
+  const pip = mainView.querySelectorAll('.pip')[s.index];
+  pip.className = 'pip pop';
+  pip.style.background = entry.tier.color;
+
+  let showMs = 0;
+  if (entry.matched) {
+    let run = 0;
+    for (let i = s.results.length - 1; i >= 0 && s.results[i].matched; i--) run += 1;
+    showMs = celebrate({ tier: entry.tier, depth: entry.depth, answer: entry.canonical, streak: run });
   }
 
-  const stageBody = document.getElementById('stage-body');
   const t = entry.tier;
   const isLast = s.index + 1 >= s.questions.length;
+  const corrected = entry.matchType === 'fuzzy' && trimmed ? ` You typed "${escapeHtml(trimmed)}".` : '';
+  const tries = entry.tries || [];
+  // You can accept any wrong try, or cancel an answer the referee let through
+  const canOverrule = !state.isOwner ? [] : !entry.matched ? tries.slice(-8) : entry.judged ? [trimmed] : [];
 
-  stageBody.innerHTML = `
-    <div class="splash-box" style="background:${t.bg}; border-color:${t.color}66;">
-      <div class="splash-top">
-        <div>
-          <div style="font-size:0.85rem; color:${t.color}; font-weight:700; text-transform:uppercase; letter-spacing:0.06em;">
-            ${t.emoji} ${escapeHtml(t.name)} &bull; ${escapeHtml(t.subtitle)}
-          </div>
-          <div style="font-size:1.25rem; font-weight:800; margin-top:4px;">
-            ${
-              entry.matched
-                ? `${escapeHtml(entry.canonical)}`
-                : trimmed
-                  ? `"${escapeHtml(trimmed)}" didn't match an accepted answer`
-                  : 'Time expired — stayed on the boat!'
-            }
-          </div>
-        </div>
-        <div class="splash-depth" style="color:${t.color};">+${entry.depth}m</div>
+  // A new node restarts the entrance animation
+  const card = document.createElement('section');
+  card.className = `card prompt-card result ${entry.matched ? 'hit' : 'miss'}`;
+  card.style.setProperty('--c', t.color);
+  card.style.setProperty('--wait', `${Math.max(0, showMs - 250)}ms`);
+  card.innerHTML = `
+    <div class="result-top">
+      <div>
+        <div class="result-tier">${entry.matched ? escapeHtml(t.name) : trimmed ? 'No echo' : 'No answer'}</div>
+        <div class="result-name">${
+          entry.matched
+            ? escapeHtml(entry.canonical)
+            : trimmed
+              ? `"${escapeHtml(trimmed)}" isn't on the list`
+              : 'You stayed put this round'
+        }</div>
       </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-        <span class="muted-text" style="font-size:0.86rem;">
-          ${
-            entry.matched
-              ? `Guessed by ~${entry.pct}% of divers${entry.matchType === 'fuzzy' ? ' (fuzzy typo match!)' : ''}`
-              : `Top Surface Answer: ${escapeHtml(getSurfaceAndAbyss(q).surfaceTraps[0]?.canonical || '')}`
-          }
-        </span>
-        <button id="next-q-btn" class="btn btn-primary" type="button">
-          ${isLast ? 'Reveal The Catch! 🎣' : 'Dive Deeper &rarr;'}
-        </button>
-      </div>
+      <div class="result-depth">+${entry.depth}m</div>
     </div>
+    <p class="result-q">${
+      entry.matched
+        ? entry.matchType === 'referee'
+          ? `Referee: ${escapeHtml(entry.reason || 'That counts.')}`
+          : `About ${entry.pct}% of divers say this.${corrected}`
+        : `${entry.reason ? `Referee: ${escapeHtml(entry.reason)} ` : ''}${tries.length > 1 ? `You tried ${tries.length} answers.` : ''}`
+    }</p>
+    ${canOverrule
+      .map(
+        (t, i) =>
+          `<button class="link-btn" type="button" data-overrule-try="${i}">${entry.matched ? 'Overrule: this is wrong' : `Overrule: "${escapeHtml(t)}" should count`}</button>`
+      )
+      .join(' ')}
   `;
+  card.id = 'stage-card';
+  document.getElementById('stage-card').replaceWith(card);
+  card.querySelectorAll('[data-overrule-try]').forEach((btn) => {
+    const answer = canOverrule[Number(btn.dataset.overruleTry)];
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const res = await fetch('/api/overrule', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ questionId: entry.questionId, answer, valid: !entry.matched })
+      }).catch(() => null);
+      const verdict = res?.ok ? (await res.json()).verdict : null;
+      if (!verdict) {
+        showToast('Could not overrule.');
+        btn.disabled = false;
+        return;
+      }
+      if (state.solo !== s || s.currentResult !== entry) return;
+      s.totalDepth -= entry.depth;
+      s.results.pop();
+      showSoloResult({
+        ...entry,
+        rawInput: answer,
+        matched: verdict.matched,
+        canonical: verdict.canonical,
+        depth: verdict.depth,
+        pct: verdict.pct,
+        tier: verdict.tier,
+        reason: verdict.reason,
+        judged: true,
+        tries: entry.matched ? [...tries, answer] : tries,
+        matchType: verdict.matched ? 'referee' : 'miss'
+      });
+      showToast(verdict.saved ? 'Saved. This ruling will stick.' : 'Counted, but it could not be saved for next time.');
+    };
+  });
+
+  document.getElementById('dock').innerHTML = `
+    <button id="next-q-btn" class="btn btn-primary dock-next" type="button">${isLast ? 'See your catch' : 'Dive deeper'}</button>`;
+  document.querySelector('.answer-dock').classList.remove('urgent');
 
   const nextBtn = document.getElementById('next-q-btn');
-  nextBtn.focus();
+  // Short delay so a double-tapped Enter doesn't skip the result
+  setTimeout(() => nextBtn.isConnected && nextBtn.focus({ preventScroll: true }), 500);
   nextBtn.onclick = () => {
     if (isLast) {
       const { newlyUnlocked } = recordDiveCompletion({
@@ -745,6 +857,7 @@ function buildChallengeUrl(s) {
     challenger: save.nickname,
     buddyId: save.selectedBuddyId,
     seed: s.seed,
+    q: s.questions.map((x) => x.id),
     pack: s.pack,
     count: s.questions.length,
     timerSeconds: s.timerSeconds || 30,
@@ -766,6 +879,7 @@ function renderCatchScreen() {
   const maxDepth = s.questions.length * 1000;
   const rank = getOverallRank(s.totalDepth, s.questions.length);
   updateOceanTheme(s.totalDepth, s.questions.length);
+  window.scrollTo(0, 0);
 
   let duelHtml = '';
   if (s.challengeData) {
@@ -773,26 +887,26 @@ function renderCatchScreen() {
     const diff = s.totalDepth - opp.totalDepth;
     const verdict =
       diff > 0
-        ? `🏆 You dove ${diff.toLocaleString()}m deeper than ${escapeHtml(opp.challenger)}!`
+        ? `You dove ${diff.toLocaleString()}m deeper than ${escapeHtml(opp.challenger)}!`
         : diff < 0
-          ? `🌊 ${escapeHtml(opp.challenger)} beat you by ${Math.abs(diff).toLocaleString()}m!`
-          : `🤝 Dead tie at ${s.totalDepth.toLocaleString()}m!`;
+          ? `${escapeHtml(opp.challenger)} beat you by ${Math.abs(diff).toLocaleString()}m!`
+          : `Dead tie at ${s.totalDepth.toLocaleString()}m!`;
     duelHtml = `
       <div class="card duel-banner">
         <div class="catch-hero">
           <div>
-            <div class="hero-eyebrow">⚔️ Friend Challenge Duel</div>
-            <h2 style="font-size:1.35rem; margin-top:8px;">${verdict}</h2>
+            <div class="hero-eyebrow">Friend Challenge Duel</div>
+            <h2 style="font-size:28px; margin-top:8px;">${verdict}</h2>
           </div>
           <div style="display:flex; gap:18px; align-items:center;">
             <div style="text-align:center;">
-              <div class="muted-text" style="font-size:0.8rem;">You</div>
-              <div class="mono" style="font-size:1.35rem; font-weight:800; color:#7dd3fc;">${s.totalDepth.toLocaleString()}m</div>
+              <div class="muted-text">You</div>
+              <div class="mono" style="font-size:28px; color:#7dd3fc;">${s.totalDepth.toLocaleString()}m</div>
             </div>
             <div class="muted-text">vs</div>
             <div style="text-align:center;">
-              <div class="muted-text" style="font-size:0.8rem;">${escapeHtml(opp.challenger)}</div>
-              <div class="mono" style="font-size:1.35rem; font-weight:800; color:#f472b6;">${Number(opp.totalDepth).toLocaleString()}m</div>
+              <div class="muted-text">${escapeHtml(opp.challenger)}</div>
+              <div class="mono" style="font-size:28px; color:#f472b6;">${Number(opp.totalDepth).toLocaleString()}m</div>
             </div>
           </div>
         </div>
@@ -803,11 +917,11 @@ function renderCatchScreen() {
   const unlockedBanner =
     s.newlyUnlocked && s.newlyUnlocked.length > 0
       ? `
-      <div class="card" style="border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.1);">
-        <strong>🎉 New Dive ${s.newlyUnlocked.length === 1 ? 'Buddy' : 'Buddies'} Unlocked!</strong>
+      <div class="card unlock-banner">
+        <strong>New dive ${s.newlyUnlocked.length === 1 ? 'buddy' : 'buddies'} unlocked</strong>
         <div style="display:flex; gap:12px; flex-wrap:wrap; margin-top:8px;">
           ${s.newlyUnlocked
-            .map((b) => `<span class="badge">${b.emoji} ${escapeHtml(b.name)} — ${escapeHtml(b.title)}</span>`)
+            .map((b) => `<span class="badge">${spriteImg(b.id, 32)} ${escapeHtml(b.name)}</span>`)
             .join('')}
         </div>
       </div>
@@ -822,97 +936,62 @@ function renderCatchScreen() {
       <div class="catch-hero">
         <div>
           <div class="badge" style="color:${rank.color}; border-color:${rank.color}55;">
-            ${rank.badge} ${escapeHtml(rank.title)}
+            ${escapeHtml(rank.title)}
           </div>
-          <div class="catch-score" style="margin-top:8px;">${s.totalDepth.toLocaleString()}m <span style="font-size:1.1rem; color:var(--text-muted);">/ ${maxDepth.toLocaleString()}m</span></div>
-          <p class="muted-text" style="font-size:0.9rem; margin-top:4px;">
+          <div class="catch-score"><b id="catch-total">${s.totalDepth.toLocaleString()}</b>m <span>of ${maxDepth.toLocaleString()}m</span></div>
+          <p class="muted-text" style=" margin-top:4px;">
             ${s.mode === 'daily' ? `Daily Dive #${getDiveNumber(s.dateStr)} (${s.dateStr})` : `${PACKS[s.pack]?.name || 'Anime Mix'} Dive`}
           </p>
         </div>
 
         <div class="hero-actions">
-          <button id="share-score-btn" class="btn btn-primary" type="button">📋 Share Result</button>
-          <button id="challenge-friend-btn" class="btn btn-pink" type="button">⚔️ Challenge a Friend</button>
-          <button id="play-again-btn" class="btn btn-ghost" type="button">🔄 New Dive</button>
-          <button id="catch-home-btn" class="btn btn-ghost" type="button">🏠 Deck</button>
+          <button id="share-score-btn" class="btn btn-primary" type="button">Share Result</button>
+          <button id="challenge-friend-btn" class="btn btn-pink" type="button">Challenge a Friend</button>
+          <button id="play-again-btn" class="btn btn-ghost" type="button">New Dive</button>
+          <button id="catch-home-btn" class="btn btn-ghost" type="button">Surface</button>
         </div>
       </div>
     </section>
 
     <section class="card" style="display:grid; gap:14px;">
       <div class="section-head">
-        <h2 class="section-title">🎣 The Catch — Round Breakdown</h2>
-        <span class="muted-text" style="font-size:0.85rem;">See the Surface Traps &amp; Abyssal Gems you could have picked</span>
+        <h2 class="section-title">The catch</h2>
+        <span class="muted-text">what you said each round</span>
       </div>
 
       ${s.results
         .map((r, idx) => {
-          const { surfaceTraps, abyssalGems, allSorted } = getSurfaceAndAbyss(r.question);
           const oppRound = s.challengeData?.results?.[idx];
           return `
             <div class="catch-item">
               <div class="catch-item-top">
                 <div>
-                  <div class="muted-text" style="font-size:0.8rem;">Q${idx + 1} &bull; ${escapeHtml(PACKS[r.question.pack]?.name || '')}</div>
-                  <strong style="font-size:1.06rem;">${escapeHtml(r.question.prompt)}</strong>
-                  <div style="margin-top:6px; font-size:0.94rem;">
+                  <div class="muted-text">Q${idx + 1} &bull; ${escapeHtml(PACKS[r.question.pack]?.name || '')}</div>
+                  <strong>${escapeHtml(r.question.prompt)}</strong>
+                  <div style="margin-top:6px; ">
                     Your pick:
                     <strong style="color:${r.tier.color};">
                       ${r.matched ? escapeHtml(r.canonical) : r.rawInput ? `"${escapeHtml(r.rawInput)}" (Miss)` : 'Skipped / Timed out'}
                     </strong>
+                    ${r.reason ? `<div class="muted-text">Referee: ${escapeHtml(r.reason)}</div>` : ''}
+                    ${
+                      r.matched && r.matchType === 'fuzzy' && r.rawInput
+                        ? `<span class="ans-pill" style="margin-left:6px;  color:var(--text-muted);">Auto-corrected from "${escapeHtml(r.rawInput)}"</span>`
+                        : ''
+                    }
                     ${
                       oppRound
-                        ? `<span class="muted-text" style="margin-left:10px; font-size:0.85rem;">| ${escapeHtml(s.challengeData.challenger)}: <strong>${escapeHtml(oppRound.canonical)}</strong> (${oppRound.depth}m)</span>`
+                        ? `<span class="muted-text" style="margin-left:10px; ">| ${escapeHtml(s.challengeData.challenger)}: <strong>${escapeHtml(oppRound.canonical)}</strong> (${oppRound.depth}m)</span>`
                         : ''
                     }
                   </div>
                 </div>
                 <div style="text-align:right; flex-shrink:0;">
-                  <div class="mono" style="font-size:1.3rem; font-weight:800; color:${r.tier.color};">${r.depth}m</div>
-                  <div style="font-size:0.78rem; color:${r.tier.color};">${r.tier.emoji} ${escapeHtml(r.tier.name)}</div>
+                  <div class="mono" style="font-size:27px; color:${r.tier.color};">${r.depth}m</div>
+                  <div style=" color:${r.tier.color};">${escapeHtml(r.tier.name)}</div>
                 </div>
               </div>
 
-              <div class="compare-cols">
-                <div class="mini-panel">
-                  <div class="mini-panel-title">🦐 Surface Traps (Most Obvious)</div>
-                  ${surfaceTraps
-                    .map(
-                      (a) => `
-                    <div class="mini-row">
-                      <span>${escapeHtml(a.canonical)}</span>
-                      <span class="mono" style="color:#38bdf8;">${a.depth}m (${a.pct}%)</span>
-                    </div>`
-                    )
-                    .join('')}
-                </div>
-                <div class="mini-panel">
-                  <div class="mini-panel-title">👑 Abyssal Gems (Deepest Cuts)</div>
-                  ${abyssalGems
-                    .map(
-                      (a) => `
-                    <div class="mini-row">
-                      <span>${escapeHtml(a.canonical)}</span>
-                      <span class="mono" style="color:#f472b6;">${a.depth}m (${a.pct}%)</span>
-                    </div>`
-                    )
-                    .join('')}
-                </div>
-              </div>
-
-              <details>
-                <summary style="cursor:pointer; font-size:0.84rem; color:var(--text-muted);">
-                  View all ${allSorted.length} accepted answers
-                </summary>
-                <div class="all-answers-pills">
-                  ${allSorted
-                    .map((a) => {
-                      const t = getTierForDepth(a.depth);
-                      return `<span class="ans-pill" style="border-color:${t.color}44;">${escapeHtml(a.canonical)} <strong class="mono" style="color:${t.color};">${a.depth}m</strong></span>`;
-                    })
-                    .join('')}
-                </div>
-              </details>
             </div>
           `;
         })
@@ -920,6 +999,7 @@ function renderCatchScreen() {
     </section>
   `;
 
+  countUp(document.getElementById('catch-total'), 0, s.totalDepth, 1400);
   document.getElementById('share-score-btn').onclick = () =>
     copyText(buildShareSummaryText(s), 'Score card copied for Discord / chat!');
   document.getElementById('challenge-friend-btn').onclick = () =>
@@ -941,6 +1021,7 @@ async function createLiveRoom() {
       body: JSON.stringify({
         nickname: save.nickname,
         buddyId: save.selectedBuddyId,
+        seen: loadSeen(),
         pack: 'all',
         questionCount: 7,
         timerSeconds: 30
@@ -962,7 +1043,8 @@ async function joinLiveRoom(code) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         nickname: save.nickname,
-        buddyId: save.selectedBuddyId
+        buddyId: save.selectedBuddyId,
+        seen: loadSeen()
       })
     });
     const data = await res.json();
@@ -973,9 +1055,11 @@ async function joinLiveRoom(code) {
   }
 }
 
-function connectToRoom(code, playerId, initialRoomState) {
+function connectToRoom(code, playerId, initialRoomState, rejoin = false) {
   clearTimers();
-  leaveRoomConnection();
+  const finishedBefore = state.room?.recordedFinished;
+  if (rejoin) state.room?.eventSource?.close();
+  else leaveRoomConnection();
 
   const es = new EventSource(`/api/rooms/${code}/stream?playerId=${encodeURIComponent(playerId)}`);
   state.room = {
@@ -983,7 +1067,7 @@ function connectToRoom(code, playerId, initialRoomState) {
     playerId,
     data: initialRoomState,
     eventSource: es,
-    recordedFinished: false
+    recordedFinished: rejoin && Boolean(finishedBefore)
   };
   state.view = 'room';
 
@@ -992,11 +1076,13 @@ function connectToRoom(code, playerId, initialRoomState) {
       const nextRoom = JSON.parse(ev.data);
       const prevPhase = state.room?.data?.phase;
       const prevRound = state.room?.data?.roundIndex;
+      let justRevealed = null;
       state.room.data = nextRoom;
 
       if (nextRoom.phase === 'reveal' && prevPhase !== 'reveal') {
         const mySub = nextRoom.reveal?.submissions?.find((x) => x.playerId === playerId);
         sound.playDepthResult(mySub?.depth || 0);
+        justRevealed = mySub || null;
       }
 
       if (nextRoom.phase === 'finished' && !state.room.recordedFinished) {
@@ -1018,17 +1104,39 @@ function connectToRoom(code, playerId, initialRoomState) {
 
       // Avoid destroying text input if we're in the same question round and just player lock-ins updated
       if (nextRoom.phase === 'question' && prevPhase === 'question' && prevRound === nextRoom.roundIndex) {
+        state.room.endsAtLocal = nextRoom.roundEndsAt + Date.now() - (nextRoom.serverNow || Date.now());
         updateRoomLockInStrip(nextRoom);
       } else {
         renderRoomView();
+        // After the render, because rendering clears any running celebration
+        if (justRevealed?.matched) {
+          celebrate({
+            tier: getTierForDepth(justRevealed.depth),
+            depth: justRevealed.depth,
+            answer: justRevealed.canonical
+          });
+        }
       }
     } catch {
       // Ignore parse glitches
     }
   });
 
-  es.onerror = () => {
-    // Browser EventSource retries automatically
+  es.onerror = async () => {
+    // Short drops reconnect by themselves. Closed for good means the room is gone.
+    if (es.readyState !== EventSource.CLOSED || state.room?.eventSource !== es) return;
+    const still = await fetch(`/api/rooms/${code}/exists`).then((r) => r.status === 200).catch(() => true);
+    if (state.room?.eventSource !== es) return;
+    if (still) {
+      setTimeout(() => state.room?.eventSource === es && connectToRoom(code, playerId, state.room.data, true), 2000);
+      return;
+    }
+    state.room = null;
+    clearTimers();
+    await checkServerHealth();
+    if (state.locked) return renderGate('You were signed out.');
+    renderHome();
+    showToast('That room ended because the server restarted.');
   };
 
   renderRoomView();
@@ -1043,11 +1151,11 @@ function updateRoomLockInStrip(roomData) {
       return `
         <div class="player-chip ${p.lockedIn ? 'locked' : ''}">
           <div class="player-left">
-            <span>${b.emoji}</span>
+            ${spriteImg(b.id, 30)}
             <span class="player-name">${escapeHtml(p.nickname)}</span>
           </div>
-          <span style="font-size:0.78rem; font-weight:700; color:${p.lockedIn ? '#6ee7b7' : 'var(--text-muted)'};">
-            ${p.lockedIn ? 'Locked ✓' : 'Typing...'}
+          <span style=" color:${p.lockedIn ? '#6ee7b7' : 'var(--text-muted)'};">
+            ${p.lockedIn ? 'Locked' : p.judging ? 'With referee' : 'Typing...'}
           </span>
         </div>
       `;
@@ -1058,13 +1166,10 @@ function updateRoomLockInStrip(roomData) {
   const stageBody = document.getElementById('room-stage-body');
   if (mySubmission && stageBody && !stageBody.dataset.lockedRendered) {
     stageBody.dataset.lockedRendered = '1';
+    document.getElementById('skip-btn')?.remove();
+    setDockNote('');
     stageBody.innerHTML = `
-      <div class="splash-box" style="background:rgba(56,189,248,0.12); border-color:rgba(56,189,248,0.4);">
-        <strong>🔒 Answer locked in!</strong>
-        <p class="muted-text" style="font-size:0.92rem;">
-          You guessed <strong>"${escapeHtml(mySubmission.rawInput || '—')}"</strong>. Waiting for other divers or the timer...
-        </p>
-      </div>
+      <span>${mySubmission.rawInput ? `Locked in: "${escapeHtml(mySubmission.rawInput)}".` : 'Skipped.'} Waiting for the others…</span>
     `;
   }
 }
@@ -1077,7 +1182,7 @@ function renderRoomView() {
 
   const isHost = r.hostId === myId;
   const me = r.players.find((p) => p.id === myId);
-  updateOceanTheme(me?.totalDepth || 0, r.totalRounds || 7);
+  updateOceanTheme(me?.totalDepth || 0, r.totalRounds || 7, r.phase === 'question' ? 'dive' : 'page');
 
   if (r.phase === 'lobby') {
     const inviteUrl = `${window.location.origin}/?room=${r.code}`;
@@ -1085,13 +1190,13 @@ function renderRoomView() {
       <section class="card">
         <div class="room-banner">
           <div>
-            <div class="hero-eyebrow">🚢 Submarine Party Lobby</div>
-            <h2 style="font-size:1.55rem; margin-top:8px;">Gather your anime crew!</h2>
-            <p class="muted-text" style="font-size:0.9rem; margin-top:4px;">Share the 4-letter code or invite link so friends can join.</p>
+            <div class="hero-eyebrow">Room</div>
+            <h2 style="font-size:33px; margin-top:8px;">Waiting for divers</h2>
+            <p class="muted-text" style=" margin-top:4px;">Share the code or the invite link.</p>
           </div>
           <div class="room-code-box">
             <div>
-              <div style="font-size:0.72rem; color:var(--text-muted); text-transform:uppercase;">Room Code</div>
+              <div style=" color:var(--text-muted); text-transform:uppercase;">Room Code</div>
               <div class="room-code">${r.code}</div>
             </div>
             <button id="copy-invite-btn" class="btn btn-primary btn-sm" type="button">Copy Invite Link</button>
@@ -1101,7 +1206,7 @@ function renderRoomView() {
 
       <section class="card" style="display:grid; gap:14px;">
         <div class="section-head">
-          <h3 class="section-title">🤿 Divers On Board (${r.players.length}/16)</h3>
+          <h3 class="section-title">Divers (${r.players.length}/16)</h3>
           <button id="leave-room-btn" class="btn btn-ghost btn-sm" type="button">Leave Room</button>
         </div>
         <div class="players-grid">
@@ -1111,10 +1216,10 @@ function renderRoomView() {
               return `
                 <div class="player-chip">
                   <div class="player-left">
-                    <span style="font-size:1.35rem;">${b.emoji}</span>
+                    ${spriteImg(b.id, 30)}
                     <span class="player-name">${escapeHtml(p.nickname)}</span>
                   </div>
-                  ${p.isHost ? '<span class="badge" style="color:#fbbf24;">HOST</span>' : '<span class="muted-text" style="font-size:0.78rem;">Ready</span>'}
+                  ${p.isHost ? '<span class="badge" style="color:#fbbf24;">HOST</span>' : '<span class="muted-text">Ready</span>'}
                 </div>
               `;
             })
@@ -1123,13 +1228,13 @@ function renderRoomView() {
       </section>
 
       <section class="card" style="display:grid; gap:16px;">
-        <h3 class="section-title">⚙️ Dive Settings ${isHost ? '' : '<span class="muted-text" style="font-size:0.85rem;font-weight:500;">(Host controls)</span>'}</h3>
+        <h3 class="section-title">Settings ${isHost ? '' : '<span class="muted-text">(Host controls)</span>'}</h3>
         <div class="settings-grid">
           <div>
             <label class="field-label" for="cfg-pack">Anime Pack</label>
             <select id="cfg-pack" class="input" ${isHost ? '' : 'disabled'}>
               ${Object.values(PACKS)
-                .map((p) => `<option value="${p.id}" ${r.config.pack === p.id ? 'selected' : ''}>${p.icon} ${escapeHtml(p.name)}</option>`)
+                .map((p) => `<option value="${p.id}" ${r.config.pack === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`)
                 .join('')}
             </select>
           </div>
@@ -1154,7 +1259,7 @@ function renderRoomView() {
         <div style="display:flex; justify-content:flex-end;">
           ${
             isHost
-              ? `<button id="start-room-btn" class="btn btn-pink" type="button">🚀 Launch Dive!</button>`
+              ? `<button id="start-room-btn" class="btn btn-pink" type="button">Start the dive</button>`
               : `<span class="muted-text">Waiting for host to launch the dive...</span>`
           }
         </div>
@@ -1197,59 +1302,45 @@ function renderRoomView() {
 
   if (r.phase === 'question' && r.currentQuestion) {
     const q = r.currentQuestion;
+    markSeen(q.id);
     const packInfo = PACKS[q.pack] || PACKS.all;
-    const myBuddy = getBuddy(me?.buddyId || state.save.selectedBuddyId);
     const timerSec = r.config.timerSeconds || 30;
     const clientOffset = Date.now() - (r.serverNow || Date.now());
-    const endsAtLocal = r.roundEndsAt + clientOffset;
+    state.room.endsAtLocal = r.roundEndsAt + clientOffset;
 
     mainView.innerHTML = `
-      <div class="dive-layout">
-        ${renderDepthGaugeHtml(me?.totalDepth || 0, r.totalRounds, [], myBuddy.emoji)}
+      ${renderHud(me?.totalDepth || 0, r.totalRounds, [], r.roundIndex)}
+      <section class="card prompt-card">
+        <div class="prompt-meta">
+          <span>Prompt ${r.roundIndex + 1} of ${r.totalRounds}</span>
+          <span>${escapeHtml(packInfo.name)}</span>
+          <span>Room ${r.code}</span>
+        </div>
+        <h2 class="prompt-question">${escapeHtml(q.prompt)}</h2>
+        <p class="prompt-hint">${escapeHtml(q.hint)}</p>
+      </section>
+      <div class="crew"><div id="room-players-strip" class="players-grid"></div></div>
 
-        <section class="card prompt-card">
-          <div class="prompt-header">
-            <div class="round-badges">
-              <span class="badge">Room ${r.code}</span>
-              <span class="badge">Round ${r.roundIndex + 1} / ${r.totalRounds}</span>
-              <span class="badge" style="color:${packInfo.accent};">${packInfo.icon} ${escapeHtml(packInfo.name)}</span>
+      <div class="answer-dock">
+        <div class="dock-inner">
+          <div class="dock-row">
+            ${renderTimer(timerSec)}
+            <div id="room-stage-body" style="flex:1; display:flex; min-width:0;">
+              ${
+                r.mySubmission
+                  ? '<span>Locked in. Waiting for the others…</span>'
+                  : `<form id="room-answer-form">
+                      <input id="room-answer-input" class="input answer-input" autocomplete="off" spellcheck="false" autofocus
+                        placeholder="type one answer…" aria-label="Your answer" maxlength="80" />
+                      <button class="btn btn-pink" type="submit">Dive</button>
+                    </form>`
+              }
             </div>
-
-            <div class="timer-ring-wrap">
-              <svg width="62" height="62" viewBox="0 0 62 62">
-                <circle cx="31" cy="31" r="26" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="5"></circle>
-                <circle id="timer-arc" cx="31" cy="31" r="26" fill="none" stroke="#38bdf8" stroke-width="5"
-                  stroke-linecap="round" stroke-dasharray="163.36" stroke-dashoffset="0"></circle>
-              </svg>
-              <span id="timer-text" class="timer-text">${timerSec}</span>
-            </div>
           </div>
-
-          <div>
-            <h2 class="prompt-question">${escapeHtml(q.prompt)}</h2>
-            <p class="prompt-hint">${escapeHtml(q.hint)}</p>
-          </div>
-
-          <div id="room-stage-body">
-            ${
-              r.mySubmission
-                ? `<div class="splash-box" style="background:rgba(56,189,248,0.12); border-color:rgba(56,189,248,0.4);">
-                    <strong>🔒 Answer locked in!</strong>
-                    <p class="muted-text">Waiting for other divers...</p>
-                  </div>`
-                : `<form id="room-answer-form" class="answer-form">
-                    <input id="room-answer-input" class="input answer-input" autocomplete="off" autofocus
-                      placeholder="Type your answer before your friends do..." maxlength="80" />
-                    <button class="btn btn-primary" type="submit">Lock In 🔒</button>
-                  </form>`
-            }
-          </div>
-
-          <div>
-            <div class="field-label">Crew Status</div>
-            <div id="room-players-strip" class="players-grid"></div>
-          </div>
-        </section>
+          <div class="timer-bar"><b id="timer-fill"></b></div>
+          <div class="dock-foot"><span id="dock-note" class="dock-note" role="status">English or romaji. Small typos are fine.</span>
+            ${r.mySubmission ? '' : '<button id="skip-btn" class="link-btn" type="button">skip for 0m</button>'}</div>
+        </div>
       </div>
     `;
 
@@ -1259,40 +1350,38 @@ function renderRoomView() {
     const inputEl = document.getElementById('room-answer-input');
     if (inputEl) inputEl.focus();
     if (form) {
-      form.onsubmit = async (e) => {
-        e.preventDefault();
-        const val = inputEl.value.trim();
+      const send = async (val) => {
         sound.playLockIn();
-        await fetch(`/api/rooms/${r.code}/answer`, {
+        setDockBusy(true);
+        setDockNote('Checking…');
+        const res = await fetch(`/api/rooms/${r.code}/answer`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ playerId: myId, answer: val })
-        }).catch(() => {});
+        }).catch(() => null);
+        const data = res ? await res.json().catch(() => null) : null;
+        if (!inputEl.isConnected) return;
+        if (data?.retry) {
+          setDockBusy(false);
+          setDockNote(missNote(val, data), 'bad');
+          sound.playDepthResult(0);
+          inputEl.focus();
+          inputEl.select();
+        } else if (!data?.ok) {
+          setDockBusy(false);
+          setDockNote(escapeHtml(data?.error || 'That did not go through. Try again.'), 'bad');
+        }
       };
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        const val = inputEl.value.trim();
+        if (val) send(val); // an empty answer would skip the round
+      };
+      document.getElementById('skip-btn').onclick = () => send('');
     }
 
     const totalMs = timerSec * 1000;
-    const circumference = 2 * Math.PI * 26;
-    const arcEl = document.getElementById('timer-arc');
-    const timerTextEl = document.getElementById('timer-text');
-
-    state.roomTimerInterval = setInterval(() => {
-      const remMs = Math.max(0, endsAtLocal - Date.now());
-      const remSec = Math.ceil(remMs / 1000);
-      const ratio = Math.min(1, remMs / totalMs);
-      if (arcEl) {
-        arcEl.style.strokeDashoffset = String(circumference * (1 - ratio));
-        arcEl.style.stroke = remSec <= 7 ? '#fb7185' : '#38bdf8';
-      }
-      if (timerTextEl) {
-        timerTextEl.textContent = String(remSec);
-        timerTextEl.classList.toggle('timer-urgent', remSec <= 7);
-      }
-      if (remSec !== state.lastTickSec && remSec <= 7 && remSec > 0) {
-        state.lastTickSec = remSec;
-        sound.playTick(true);
-      }
-    }, 100);
+    state.roomTimerInterval = setInterval(() => paintTimer(Math.max(0, (state.room?.endsAtLocal || 0) - Date.now()), totalMs), 100);
     return;
   }
 
@@ -1304,11 +1393,11 @@ function renderRoomView() {
         <div class="section-head">
           <div>
             <div class="badge">Round ${r.roundIndex + 1} / ${r.totalRounds} Reveal</div>
-            <h2 style="font-size:1.45rem; margin-top:8px;">${escapeHtml(rev.question.prompt)}</h2>
+            <h2 style="font-size:30px; margin-top:8px;">${escapeHtml(rev.question.prompt)}</h2>
           </div>
           ${
             isHost
-              ? `<button id="room-next-btn" class="btn btn-pink" type="button">${isLast ? 'Final Podium! 🏆' : 'Next Prompt &rarr;'}</button>`
+              ? `<button id="room-next-btn" class="btn btn-pink" type="button">${isLast ? 'Final Podium! ' : 'Next Prompt &rarr;'}</button>`
               : `<span class="muted-text">Waiting for host to continue...</span>`
           }
         </div>
@@ -1322,23 +1411,34 @@ function renderRoomView() {
                 <div class="player-chip" style="border-color:${t.color}55; background:${t.bg};">
                   <div class="player-left" style="gap:12px;">
                     <span class="mono muted-text">#${i + 1}</span>
-                    <span style="font-size:1.5rem;">${b.emoji}</span>
+                    ${spriteImg(b.id, 30)}
                     <div>
                       <strong>${escapeHtml(sub.nickname)}</strong>
-                      <div style="font-size:0.86rem; color:var(--text-muted);">
+                      <div style=" color:var(--text-muted);">
                         ${
                           sub.matched
-                            ? `Picked <strong>${escapeHtml(sub.canonical)}</strong> (${sub.pct}%)`
+                            ? `Picked <strong>${escapeHtml(sub.canonical)}</strong> (${sub.pct}%)${
+                                sub.matchType === 'fuzzy' && sub.rawInput && sub.rawInput.toLowerCase() !== String(sub.canonical || '').toLowerCase()
+                                  ? ` <span class="ans-pill" style="margin-left:4px; padding:2px 7px; ">Auto-corrected "${escapeHtml(sub.rawInput)}" &rarr; ${escapeHtml(sub.canonical)}</span>`
+                                  : ''
+                              }`
                             : sub.rawInput
-                              ? `Guessed "${escapeHtml(sub.rawInput)}" (Miss)`
+                              ? `Last guess "${escapeHtml(sub.rawInput)}" (Miss)${sub.tries?.length > 1 ? `, ${sub.tries.length} tries` : ''}`
                               : 'No answer'
                         }
+                        ${sub.reason ? `<div>Referee: ${escapeHtml(sub.reason)}</div>` : ''}
+                        ${(!isHost ? [] : !sub.matched ? (sub.tries || []).slice(-8) : sub.judged ? [sub.rawInput] : [])
+                          .map(
+                            (t) =>
+                              `<button class="link-btn" type="button" data-overrule="${sub.playerId}" data-answer="${escapeHtml(t)}">${sub.matched ? 'Overrule: wrong' : `Overrule: "${escapeHtml(t)}" counts`}</button>`
+                          )
+                          .join(' ')}
                       </div>
                     </div>
                   </div>
                   <div style="text-align:right;">
-                    <div class="mono" style="font-size:1.25rem; font-weight:800; color:${t.color};">+${sub.depth}m</div>
-                    <div style="font-size:0.78rem; color:var(--text-muted);">Total: ${sub.totalDepth.toLocaleString()}m</div>
+                    <div class="mono" style="font-size:26px; color:${t.color};">+${sub.depth}m</div>
+                    <div style=" color:var(--text-muted);">Total: ${sub.totalDepth.toLocaleString()}m</div>
                   </div>
                 </div>
               `;
@@ -1346,22 +1446,23 @@ function renderRoomView() {
             .join('')}
         </div>
 
-        <div class="compare-cols">
-          <div class="mini-panel">
-            <div class="mini-panel-title">🦐 Surface Traps</div>
-            ${rev.surfaceTraps
-              .map((a) => `<div class="mini-row"><span>${escapeHtml(a.canonical)}</span><span class="mono" style="color:#38bdf8;">${a.depth}m</span></div>`)
-              .join('')}
-          </div>
-          <div class="mini-panel">
-            <div class="mini-panel-title">👑 Abyssal Gems</div>
-            ${rev.abyssalGems
-              .map((a) => `<div class="mini-row"><span>${escapeHtml(a.canonical)}</span><span class="mono" style="color:#f472b6;">${a.depth}m</span></div>`)
-              .join('')}
-          </div>
-        </div>
       </section>
     `;
+
+    mainView.querySelectorAll('[data-overrule]').forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        const res = await fetch(`/api/rooms/${r.code}/overrule`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ playerId: myId, targetId: btn.dataset.overrule, answer: btn.dataset.answer })
+        }).catch(() => null);
+        if (!res?.ok) {
+          showToast('Could not overrule.');
+          btn.disabled = false;
+        }
+      };
+    });
 
     if (isHost) {
       document.getElementById('room-next-btn').onclick = () => {
@@ -1381,18 +1482,18 @@ function renderRoomView() {
       <section class="card" style="display:grid; gap:18px;">
         <div class="catch-hero">
           <div>
-            <div class="hero-eyebrow">🏆 Final Trench Podium &bull; Room ${r.code}</div>
-            <h2 style="font-size:1.8rem; margin-top:8px;">
-              ${getBuddy(winner?.buddyId).emoji} ${escapeHtml(winner?.nickname || 'Diver')} wins at ${(winner?.totalDepth || 0).toLocaleString()}m!
+            <div class="hero-eyebrow">Final Trench Podium &bull; Room ${r.code}</div>
+            <h2 style="font-size:38px; margin-top:8px;">
+              ${spriteImg(getBuddy(winner?.buddyId).id, 40)} ${escapeHtml(winner?.nickname || 'Diver')} wins at ${(winner?.totalDepth || 0).toLocaleString()}m!
             </h2>
           </div>
           <div class="hero-actions">
             ${
               isHost
-                ? `<button id="room-rematch-btn" class="btn btn-pink" type="button">🔄 Play Rematch</button>`
+                ? `<button id="room-rematch-btn" class="btn btn-pink" type="button">Play Rematch</button>`
                 : `<span class="muted-text">Host can start a rematch!</span>`
             }
-            <button id="room-exit-btn" class="btn btn-ghost" type="button">🏠 Leave Room</button>
+            <button id="room-exit-btn" class="btn btn-ghost" type="button">Leave Room</button>
           </div>
         </div>
 
@@ -1401,18 +1502,18 @@ function renderRoomView() {
             .map((p, idx) => {
               const b = getBuddy(p.buddyId);
               const rank = getOverallRank(p.totalDepth, r.totalRounds);
-              const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+              const medal = `#${idx + 1}`;
               return `
                 <div class="player-chip" style="padding:14px 18px;">
                   <div class="player-left" style="gap:12px;">
-                    <span style="font-size:1.35rem;">${medal}</span>
-                    <span style="font-size:1.6rem;">${b.emoji}</span>
+                    <span style="font-size:28px;">${medal}</span>
+                    ${spriteImg(b.id, 30)}
                     <div>
                       <strong>${escapeHtml(p.nickname)}</strong>
-                      <div style="font-size:0.8rem; color:${rank.color};">${rank.badge} ${escapeHtml(rank.title)}</div>
+                      <div style=" color:${rank.color};">${escapeHtml(rank.title)}</div>
                     </div>
                   </div>
-                  <div class="mono" style="font-size:1.45rem; font-weight:800; color:#7dd3fc;">${p.totalDepth.toLocaleString()}m</div>
+                  <div class="mono" style="font-size:30px; color:#7dd3fc;">${p.totalDepth.toLocaleString()}m</div>
                 </div>
               `;
             })
@@ -1421,7 +1522,7 @@ function renderRoomView() {
       </section>
 
       <section class="card" style="display:grid; gap:12px;">
-        <h3 class="section-title">🎣 Round-by-Round Catch</h3>
+        <h3 class="section-title">Round-by-Round Catch</h3>
         ${(r.history || [])
           .map(
             (h, idx) => `
@@ -1468,14 +1569,63 @@ async function checkServerHealth() {
     if (res.ok) {
       const data = await res.json();
       state.liveServerAvailable = Boolean(data.ok);
+      state.isOwner = Boolean(data.owner);
+      state.locked = Boolean(data.locked);
     }
   } catch {
     state.liveServerAvailable = false;
   }
 }
 
+/** Password screen. Shown when the game is online and you haven't signed in. */
+function renderGate(note = '') {
+  updateOceanTheme(0, 7, 'home');
+  mainView.innerHTML = `
+    <section class="surface">
+      <h1 class="logo" aria-label="Anikrillion">${[...'ANIKRILLION'].map((c, i) => `<span aria-hidden="true" style="--i:${i}">${c}</span>`).join('')}</h1>
+      <p class="logo-sub">the daily anime dive</p>
+      <form id="gate-form" class="card gate">
+        <label class="field-label" for="gate-input">Password from your friend</label>
+        <div class="join-row">
+          <input id="gate-input" class="input" type="password" autocomplete="current-password" maxlength="200" required autofocus />
+          <button class="btn btn-pink" type="submit">Enter</button>
+        </div>
+        <p id="gate-note" class="dock-note bad" role="alert">${escapeHtml(note)}</p>
+      </form>
+    </section>
+  `;
+  const input = document.getElementById('gate-input');
+  input.focus();
+  document.getElementById('gate-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button');
+    btn.disabled = true;
+    let message = 'Could not reach the game. Try again.';
+    try {
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: input.value })
+      });
+      if (res.ok) {
+        await checkServerHealth();
+        if (!state.locked) return openFromLink();
+        message = 'Your browser blocked the sign-in cookie. Allow cookies and try again.';
+      } else {
+        message = (await res.json()).error || message;
+      }
+    } catch {
+      // keep the default message
+    }
+    document.getElementById('gate-note').textContent = message;
+    btn.disabled = false;
+    input.select();
+  };
+}
+
 function initListeners() {
   document.getElementById('brand-btn').onclick = () => {
+    if (state.locked) return;
     if (state.room) leaveRoomConnection();
     renderHome();
   };
@@ -1497,7 +1647,17 @@ async function boot() {
   syncHeader();
   initListeners();
   await checkServerHealth();
+  if (state.locked) renderGate();
+  else openFromLink();
 
+  // Free hosts sleep when nothing happens, so stay awake while someone is mid-game
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && (state.view === 'dive' || state.room)) checkServerHealth();
+  }, 4 * 60 * 1000);
+}
+
+/** Opens whatever the link points at: a challenge, a room, or home. */
+function openFromLink() {
   const params = new URLSearchParams(window.location.search);
   const roomParam = params.get('room');
   const challengeParam = params.get('challenge');

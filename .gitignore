@@ -1,4 +1,7 @@
 node_modules/
-data/
+/data/
 .env
 .DS_Store
+*.env
+.env.*
+!.env.example

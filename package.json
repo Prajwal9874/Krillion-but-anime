@@ -8,9 +8,22 @@
     "start": "node server.js",
     "test": "node tests/verify.js",
     "fetch:anilist": "node scripts/fetch-anilist.mjs",
+    "test:referee": "node scripts/test-referee.mjs",
     "enrich:traits": "node scripts/enrich-traits.mjs",
     "build:questions": "node scripts/compile-questions.mjs"
   },
-  "keywords": ["anime", "trivia", "krillion", "multiplayer", "game"],
-  "license": "MIT"
+  "keywords": [
+    "anime",
+    "trivia",
+    "krillion",
+    "multiplayer",
+    "game"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
 }

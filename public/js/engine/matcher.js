@@ -20,44 +20,109 @@ export function normalizeText(input, collapseRomaji = false) {
   s = s.replace(/^(the|a|an)\s+/i, '').trim();
 
   if (collapseRomaji) {
-    // Handle common Hepburn/Kunrei Romaji vowel variants (ou -> o, uu -> u, oh -> o)
+    // Handle common Hepburn/Kunrei Romaji vowel variants (ou -> o, uu -> u)
     s = s.replace(/ou/g, 'o').replace(/uu/g, 'u');
   }
   return s;
+}
+
+/**
+ * Collapse exact double-letter slips (count === 2) in Pass 2 only,
+ * leaving 3+ repeated characters (e.g. "narutoooo") untouched.
+ */
+function collapseDoubleLetterSlips(s) {
+  return s.replace(/([a-z])\1+/g, (match, ch) => (match.length === 2 ? ch : match));
 }
 
 function stripParenthetical(str) {
   return str.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function levenshtein(a, b) {
+/**
+ * Optimal String Alignment (Damerau-Levenshtein OSA) distance.
+ * Adjacent transpositions count as 1 edit instead of 2.
+ */
+export function damerauLevenshtein(a, b) {
   const m = a.length;
   const n = b.length;
   if (m === 0) return n;
   if (n === 0) return m;
-  const dp = new Array(n + 1);
-  for (let j = 0; j <= n; j++) dp[j] = j;
+
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
   for (let i = 1; i <= m; i++) {
-    let prev = dp[0];
-    dp[0] = i;
     for (let j = 1; j <= n; j++) {
-      const temp = dp[j];
-      if (a[i - 1] === b[j - 1]) {
-        dp[j] = prev;
-      } else {
-        dp[j] = 1 + Math.min(prev, dp[j], dp[j - 1]);
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + cost);
       }
-      prev = temp;
+      dp[i][j] = val;
     }
   }
-  return dp[n];
+  return dp[m][n];
+}
+
+/**
+ * Character multiset Dice similarity: 2 * |A ∩ B| / (|A| + |B|).
+ * Tolerates adjacent transpositions while rejecting random gibberish.
+ */
+function charMultisetOverlap(a, b) {
+  const sa = a.replace(/\s+/g, '');
+  const sb = b.replace(/\s+/g, '');
+  if (!sa.length || !sb.length) return 0;
+
+  const counts = new Map();
+  for (const ch of sa) counts.set(ch, (counts.get(ch) || 0) + 1);
+
+  let shared = 0;
+  for (const ch of sb) {
+    const c = counts.get(ch) || 0;
+    if (c > 0) {
+      shared += 1;
+      counts.set(ch, c - 1);
+    }
+  }
+  return (2 * shared) / (sa.length + sb.length);
+}
+
+function passesFirstCharGuard(a, b) {
+  if (Math.min(a.length, b.length) >= 9) return true;
+  if (a[0] === b[0]) return true;
+  return a.length >= 2 && b.length >= 2 && a[0] === b[1] && a[1] === b[0];
+}
+
+function getFuzzyThresholds(maxLen) {
+  if (maxLen <= 7) return { maxEdits: 1, minSimilarity: 0.80 };
+  if (maxLen <= 13) return { maxEdits: 2, minSimilarity: 0.82 };
+  return { maxEdits: 3, minSimilarity: 0.84 };
+}
+
+function resolveUniqueBestMatch(bestByAnswer) {
+  if (bestByAnswer.size === 0) return { status: 'none', match: null };
+  const ranked = Array.from(bestByAnswer.values()).sort(
+    (a, b) => a.dist - b.dist || b.similarity - a.similarity
+  );
+  if (ranked.length >= 2) {
+    const [first, second] = ranked;
+    if (first.dist === second.dist && Math.abs(first.similarity - second.similarity) <= 0.02) {
+      return { status: 'ambiguous', match: null };
+    }
+  }
+  return { status: 'matched', match: ranked[0] };
 }
 
 function getCandidateStrings(answer) {
   const list = [];
   const base = stripParenthetical(answer.canonical);
   if (base) list.push(base);
-  // Also split slash alternatives if canonical uses " / "
+  if (base !== answer.canonical) list.push(answer.canonical); // typed with its show in brackets
   for (const part of base.split('/')) {
     const p = part.trim();
     if (p) list.push(p);
@@ -70,25 +135,36 @@ function getCandidateStrings(answer) {
   return list;
 }
 
+function makeMiss() {
+  return {
+    matched: false,
+    answer: null,
+    depth: 0,
+    pct: 0,
+    tier: getTierForDepth(0),
+    matchType: 'miss',
+    autoCorrected: false
+  };
+}
+
 /**
- * Match a player's typed answer against a curated question.
+ * Match a player's typed answer against a question with strict anti-guessing
+ * and Damerau-Levenshtein (OSA) autocorrection.
  */
 export function matchAnswer(question, rawInput) {
   const norm = normalizeText(rawInput, false);
   const normRomaji = normalizeText(rawInput, true);
 
   if (!norm || !question || !Array.isArray(question.answers)) {
-    return {
-      matched: false,
-      answer: null,
-      depth: 0,
-      pct: 0,
-      tier: getTierForDepth(0),
-      matchType: 'miss'
-    };
+    return makeMiss();
   }
 
-  // Pass 1: Exact normalized match (including Romaji vowel equivalence)
+  const normNoSpace = norm.replace(/\s+/g, '');
+  const normRomajiNoSpace = normRomaji.replace(/\s+/g, '');
+
+  let spacingMatch = null; // only used if nothing matches with its spaces intact
+
+  // Pass 1: Exact normalized match (including Romaji vowel equivalence & space-stripped >= 6 chars)
   for (const ans of question.answers) {
     const candidates = getCandidateStrings(ans);
     for (const c of candidates) {
@@ -101,55 +177,133 @@ export function matchAnswer(question, rawInput) {
           depth: ans.depth,
           pct: ans.pct,
           tier: getTierForDepth(ans.depth),
-          matchType: 'exact'
+          matchType: 'exact',
+          autoCorrected: false
+        };
+      }
+      const cnNoSpace = cn.replace(/\s+/g, '');
+      const crNoSpace = cr.replace(/\s+/g, '');
+      if (
+        (normNoSpace.length >= 6 && cnNoSpace.length >= 6 && normNoSpace === cnNoSpace) ||
+        (normRomajiNoSpace.length >= 6 && crNoSpace.length >= 6 && normRomajiNoSpace === crNoSpace)
+      ) {
+        spacingMatch ||= {
+          matched: true,
+          answer: ans,
+          depth: ans.depth,
+          pct: ans.pct,
+          tier: getTierForDepth(ans.depth),
+          matchType: 'exact',
+          autoCorrected: false
         };
       }
     }
   }
 
-  // Pass 2: Safe typo-tolerant fuzzy match for inputs >= 5 chars
-  if (norm.length >= 5) {
-    let best = null;
-    let bestDist = Infinity;
+  if (spacingMatch) return spacingMatch;
+
+  // Pass 2: Safe Damerau-Levenshtein fuzzy match (strictly protects <= 4 char names)
+  if (normRomaji.length >= 5) {
+    const normWords = normRomaji.split(' ').filter(Boolean);
+    const normCollapsed = collapseDoubleLetterSlips(normRomaji);
+    const bestByAnswer = new Map();
 
     for (const ans of question.answers) {
       const candidates = getCandidateStrings(ans);
       for (const c of candidates) {
-        const cn = normalizeText(c, false);
-        if (cn.length < 5) continue;
-        const maxAllowed = cn.length >= 10 && norm.length >= 10 ? 2 : 1;
-        if (Math.abs(cn.length - norm.length) > maxAllowed) continue;
-        // Require matching first character for 1-char typos on shorter words (< 8) to avoid false hits
-        if (cn.length < 8 && cn[0] !== norm[0]) continue;
+        const cr = normalizeText(c, true);
+        if (cr.length < 5) continue;
 
-        const d = levenshtein(norm, cn);
-        if (d <= maxAllowed && d < bestDist) {
-          bestDist = d;
-          best = ans;
+        // Multi-word anti-partial-guess check
+        const crWords = cr.split(' ').filter(Boolean);
+        if (crWords.length >= 2 && crWords.length - normWords.length > 1) continue;
+
+        const maxLen = Math.max(normRomaji.length, cr.length);
+        const { maxEdits, minSimilarity } = getFuzzyThresholds(maxLen);
+        if (Math.abs(normRomaji.length - cr.length) > maxEdits) continue;
+        if (!passesFirstCharGuard(normRomaji, cr)) continue;
+        if (charMultisetOverlap(normRomaji, cr) < 0.65) continue;
+
+        const crCollapsed = collapseDoubleLetterSlips(cr);
+        const rawDist = damerauLevenshtein(normRomaji, cr);
+        const collapsedDist = damerauLevenshtein(normCollapsed, crCollapsed);
+        const dist = Math.min(rawDist, collapsedDist);
+        const similarity = 1 - dist / maxLen;
+
+        if (dist <= maxEdits && similarity >= minSimilarity) {
+          const prev = bestByAnswer.get(ans);
+          if (!prev || dist < prev.dist || (dist === prev.dist && similarity > prev.similarity)) {
+            bestByAnswer.set(ans, { answer: ans, dist, similarity });
+          }
         }
       }
     }
 
-    if (best) {
+    const resolved = resolveUniqueBestMatch(bestByAnswer);
+    if (resolved.status === 'ambiguous') {
+      return makeMiss();
+    }
+    if (resolved.status === 'matched') {
+      const ans = resolved.match.answer;
       return {
         matched: true,
-        answer: best,
-        depth: best.depth,
-        pct: best.pct,
-        tier: getTierForDepth(best.depth),
-        matchType: 'fuzzy'
+        answer: ans,
+        depth: ans.depth,
+        pct: ans.pct,
+        tier: getTierForDepth(ans.depth),
+        matchType: 'fuzzy',
+        autoCorrected: true
       };
+    }
+
+    // Space-collapsed 1-edit fallback (lengths >= 8, similarity >= 0.87)
+    if (normRomajiNoSpace.length >= 8) {
+      const bestNoSpace = new Map();
+      const normNoSpaceCollapsed = collapseDoubleLetterSlips(normRomajiNoSpace);
+
+      for (const ans of question.answers) {
+        const candidates = getCandidateStrings(ans);
+        for (const c of candidates) {
+          const crNoSpace = normalizeText(c, true).replace(/\s+/g, '');
+          if (crNoSpace.length < 8) continue;
+          if (Math.abs(normRomajiNoSpace.length - crNoSpace.length) > 1) continue;
+          if (!passesFirstCharGuard(normRomajiNoSpace, crNoSpace)) continue;
+          if (charMultisetOverlap(normRomajiNoSpace, crNoSpace) < 0.65) continue;
+
+          const maxLen = Math.max(normRomajiNoSpace.length, crNoSpace.length);
+          const crNoSpaceCollapsed = collapseDoubleLetterSlips(crNoSpace);
+          const dist = Math.min(
+            damerauLevenshtein(normRomajiNoSpace, crNoSpace),
+            damerauLevenshtein(normNoSpaceCollapsed, crNoSpaceCollapsed)
+          );
+          const similarity = 1 - dist / maxLen;
+
+          if (dist <= 1 && similarity >= 0.87) {
+            const prev = bestNoSpace.get(ans);
+            if (!prev || dist < prev.dist || (dist === prev.dist && similarity > prev.similarity)) {
+              bestNoSpace.set(ans, { answer: ans, dist, similarity });
+            }
+          }
+        }
+      }
+
+      const resolvedFallback = resolveUniqueBestMatch(bestNoSpace);
+      if (resolvedFallback.status === 'matched') {
+        const ans = resolvedFallback.match.answer;
+        return {
+          matched: true,
+          answer: ans,
+          depth: ans.depth,
+          pct: ans.pct,
+          tier: getTierForDepth(ans.depth),
+          matchType: 'fuzzy',
+          autoCorrected: true
+        };
+      }
     }
   }
 
-  return {
-    matched: false,
-    answer: null,
-    depth: 0,
-    pct: 0,
-    tier: getTierForDepth(0),
-    matchType: 'miss'
-  };
+  return makeMiss();
 }
 
 /**
@@ -200,19 +354,57 @@ export function getDiveNumber(dateStr) {
   return Math.max(1, diff + 1);
 }
 
-export function getQuestionsForSeed(seedStr, pack = 'all', count = 7) {
-  const pool =
-    pack && pack !== 'all'
-      ? QUESTIONS.filter((q) => q.pack === pack)
-      : QUESTIONS.slice();
+// How often each kind of question comes up. Without this, the huge families would drown out the rest.
+const FAMILY_WEIGHT = { hand: 3, theme: 2, cast: 2, twist: 3, themeEra: 1.5, genreEra: 1, genrePair: 1, voice: 1, letter: 1, studio: 0.7, year: 0.5 };
 
+/**
+ * Picks a dive's questions. Same seed and same `seen` list give the same questions.
+ * `seen` is oldest first: unseen questions come first, then the ones seen longest ago.
+ */
+export function getQuestionsForSeed(seedStr, pack = 'all', count = 7, questionPool = QUESTIONS, seen = []) {
+  const pool = pack && pack !== 'all' ? questionPool.filter((q) => q.pack === pack) : questionPool.slice();
   const rng = mulberry32(hashString(String(seedStr)));
-  const arr = pool.slice();
-  for (let i = arr.length - 1; i > 0; i--) {
+  for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
+    [pool[i], pool[j]] = [pool[j], pool[i]];
   }
-  return arr.slice(0, Math.min(count, arr.length));
+
+  const seenAt = new Map(seen.map((id, i) => [id, i]));
+  const fresh = new Map(); // family -> unseen questions
+  for (const q of pool) {
+    if (seenAt.has(q.id)) continue;
+    const fam = q.family || 'hand';
+    if (!fresh.has(fam)) fresh.set(fam, []);
+    fresh.get(fam).push(q);
+  }
+  const old = pool.filter((q) => seenAt.has(q.id)).sort((a, b) => seenAt.get(a.id) - seenAt.get(b.id));
+
+  const picked = [];
+  const topics = new Set();
+  const weight = { ...FAMILY_WEIGHT };
+  const newTopic = (q) => !q.topicGroup || !topics.has(q.topicGroup);
+  const take = (list, q) => {
+    list.splice(list.indexOf(q), 1);
+    if (q.topicGroup) topics.add(q.topicGroup);
+    picked.push(q);
+  };
+  const takeFresh = (test) => {
+    const open = [...fresh].filter(([, list]) => list.some(test));
+    if (!open.length) return false;
+    let roll = rng() * open.reduce((sum, [fam]) => sum + (weight[fam] ?? 1), 0);
+    const [fam, list] = open.find(([name]) => (roll -= weight[name] ?? 1) < 0) || open[open.length - 1];
+    take(list, list.find(test));
+    weight[fam] = (weight[fam] ?? 1) / 2; // variety within one dive
+    return true;
+  };
+
+  while (picked.length < count) {
+    if (takeFresh(newTopic) || takeFresh(() => true)) continue;
+    const q = old.find(newTopic) || old[0];
+    if (!q) break;
+    take(old, q);
+  }
+  return picked;
 }
 
 export function getDailyQuestions(dateStr = getTodayDateStr(), count = 7) {

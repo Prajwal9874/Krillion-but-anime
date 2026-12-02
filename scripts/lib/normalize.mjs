@@ -1,23 +1,10 @@
+import { normalizeAlias, stripParenthetical } from '../../public/js/engine/calibrate.js';
+
+export { normalizeAlias, stripParenthetical };
+
 /**
  * Shared alias & text normalization utilities for AniList entities and compiler.
  */
-
-export function normalizeAlias(input) {
-  if (!input || typeof input !== 'string') return '';
-  return input
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/['’`]/g, '')
-    .replace(/[&+]/g, ' and ')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-export function stripParenthetical(str) {
-  return String(str || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-}
 
 const GENERIC_SHORT_TOKENS = new Set([
   'the', 'and', 'for', 'one', 'two', 'red', 'blue', 'black', 'white', 'dark',
