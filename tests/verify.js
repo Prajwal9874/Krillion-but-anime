@@ -6,6 +6,7 @@ import http from 'node:http';
 
 import { QUESTIONS, PACKS } from '../public/js/data/questions.js';
 import { DIVE_BUDDIES, getTierForDepth, getOverallRank } from '../public/js/data/buddies.js';
+import { TIER_DEPTHS } from '../public/js/engine/calibrate.js';
 import {
   matchAnswer,
   getDailyQuestions,
@@ -46,9 +47,10 @@ test('Question bank integrity & pack coverage', () => {
     assert.ok(PACKS[q.pack] && q.pack !== 'all', `Invalid pack "${q.pack}" on ${q.id}`);
     assert.ok(q.prompt && q.prompt.length > 10, `Short prompt on ${q.id}`);
     assert.ok(Array.isArray(q.answers) && q.answers.length >= 8, `Too few answers on ${q.id}`);
+    assert.ok(q.answers.filter((a) => a.depth === 1000).length <= 1, `${q.id} has more than one top answer`);
     for (const a of q.answers) {
       assert.ok(a.canonical, `Missing canonical on ${q.id}`);
-      assert.ok(Number.isFinite(a.depth) && a.depth >= 1 && a.depth <= 1000, `Invalid depth ${a.depth} on ${q.id}`);
+      assert.ok(Number.isFinite(a.depth) && TIER_DEPTHS.includes(a.depth), `Invalid depth ${a.depth} on ${q.id}`);
       assert.ok(Number.isFinite(a.pct) && a.pct >= 0 && a.pct <= 100, `Invalid pct ${a.pct} on ${q.id}`);
     }
   }
@@ -64,12 +66,12 @@ test('Matcher handles exact, Romaji, abbreviations, typos, and rejects misses', 
   const itachi = matchAnswer(akatsukiQ, 'Itachi');
   assert.equal(itachi.matched, true);
   assert.equal(itachi.answer.canonical, 'Itachi Uchiha');
-  assert.ok(itachi.depth < 250, 'the obvious pick stays shallow');
+  assert.equal(itachi.depth, 100, 'the obvious pick stays shallow');
+  assert.match(itachi.why, /More famous than/);
 
   const juzo = matchAnswer(akatsukiQ, 'juzo biwa');
   assert.equal(juzo.matched, true);
-  assert.ok(juzo.depth >= 900, 'the rarest pick goes deep');
-  assert.equal(juzo.tier.id, 'krillion');
+  assert.ok(juzo.depth >= 600, 'the rarest pick goes deep');
 
   // Typo tolerance on longer names
   const oro = matchAnswer(akatsukiQ, 'Orochimru');
@@ -259,13 +261,41 @@ test('Daily dive deterministic seeding & Challenge link round-trip', () => {
   assert.deepEqual(decoded, payload);
 });
 
+test('A season number scores the same as the show, and series count in every year they aired', () => {
+  const q = QUESTIONS.find((x) => x.id === 'g-year-2016');
+  const plain = matchAnswer(q, 'haikyuu');
+  for (const t of ['haikyuu season 3', 'Haikyuu S3', 'haikyuu 3rd season']) assert.equal(matchAnswer(q, t).answer, plain.answer, t);
+  assert.ok(matchAnswer(q, 'one piece').matched, 'a long run counts in every year');
+  assert.ok(!matchAnswer(q, 'frieren season 1').matched);
+});
+
+test('Scoring: fame counts everywhere, ties score the same, and short lists do not make famous answers rare', () => {
+  const list = (pops, type = 'character') =>
+    calibratePool(pops.map((pop, i) => ({ canonical: `Answer ${i}`, aliases: [`answer ${i}`], pop, entityId: i + 1 })), 'q', [], type);
+  const stars = list([11.5, 11.4, 11.3, 11.2, 11.1]);
+  assert.ok(stars.filter((a) => a.depth < 1000).every((a) => a.depth <= 300), 'a list of superstars has no rare answers');
+  assert.equal(stars[0].depth, 100);
+  const pad = Array.from({ length: 10 }, (_, i) => 11.5 - i / 10);
+  const niche = list([...pad, 6, 6, 6, 4.9, 4.8]);
+  assert.equal(new Set(niche.slice(10, 13).map((a) => a.depth)).size, 1, 'equal fame, equal score');
+  assert.ok(niche[10].depth >= 600, 'obscure answers are rare');
+  const cult = calibratePool(
+    [...pad.map((pop) => [pop, 0]), [5.4, 1], [5.3, 2], [5.2, 9], [5.1, 3], [5, 1], [4.9, 99]].map(([pop, fun], i) => ({ canonical: `A ${i}`, aliases: [`a ${i}`], pop, fun, entityId: i + 1 })),
+    'q', [], 'character');
+  assert.equal(cult.findIndex((a) => a.depth === 1000), 12, 'the best-loved rare answer is the 1000m one');
+  const lore = (n) => calibratePool(Array.from({ length: n }, (_, i) => ({ canonical: `L ${i}`, aliases: [`l ${i}`], pop: 12 - i / 4 })), 'q');
+  assert.ok(lore(9).every((a) => a.depth <= 300), 'a list of nine has no rare answers');
+  assert.ok(lore(22).every((a) => a.depth <= 600), 'a guessed order is never a deep cut');
+  const titan = matchAnswer(QUESTIONS.find((q) => q.id === 'shonen-titan-shifters'), 'cart titan');
+  assert.equal(titan.depth, 600, 'Cart Titan is set to 600 by hand');
+  assert.equal(matchAnswer(QUESTIONS.find((q) => q.id === 'char-antiheroes'), 'thorfinn').depth, 1000, 'Thorfinn is set to 1000 by hand');
+  assert.equal(matchAnswer(QUESTIONS.find((q) => q.id === 'slice-fantasy-guilds'), 'nerv').depth, 850, 'NERV is set to 850 by hand');
+});
+
 test('Tiers, ranks, and buddies definitions', () => {
   assert.equal(getTierForDepth(0).id, 'miss');
-  assert.equal(getTierForDepth(120).id, 'plankton');
-  assert.equal(getTierForDepth(350).id, 'schooler');
-  assert.equal(getTierForDepth(600).id, 'rare');
-  assert.equal(getTierForDepth(820).id, 'deep-cut');
-  assert.equal(getTierForDepth(950).id, 'krillion');
+  assert.deepEqual(TIER_DEPTHS.map((d) => getTierForDepth(d).id), ['plankton', 'too-clever', 'schooler', 'rare', 'deep-cut', 'krillion']);
+  assert.deepEqual(TIER_DEPTHS.map((d) => getTierForDepth(d).max), TIER_DEPTHS, 'the help screen shows the real scores');
   assert.equal(getOverallRank(6200, 7).title, 'Abyssal Otaku Legend');
   assert.ok(DIVE_BUDDIES.length >= 8);
 });
@@ -505,7 +535,7 @@ await testAsync('Offline LLM trait enricher retries invalid schema, retries erro
 });
 
 test('Compiler rarity math, alias collision resolution, and procedural pool >= 25 threshold', () => {
-  // Pool calibration sums pct to 100.0 and maps depth 50..1000
+  // Pool calibration sums pct to 100.0 and maps onto the tiers
   const warnings = [];
   const pool = calibratePool(
     [
@@ -517,8 +547,8 @@ test('Compiler rarity math, alias collision resolution, and procedural pool >= 2
     warnings
   );
   assert.equal(pool.length, 3);
-  assert.equal(pool[0].depth, 50);
-  assert.equal(pool[2].depth, 1000);
+  assert.equal(pool[0].depth, 100);
+  assert.equal(pool[2].depth, 300); // too short a list for anything rarer
   const pctSum = pool.reduce((a, b) => a + b.pct, 0);
   assert.ok(Math.abs(pctSum - 100) < 0.05, `pct sum was ${pctSum}`);
   // Collision warning emitted and "shared" kept only on Alpha
@@ -862,11 +892,26 @@ test('Dives avoid seen questions, then bring back the oldest', () => {
   assert.deepEqual(back.map((q) => q.id), all.slice(0, 3), 'when everything is seen, oldest first');
 });
 
+test('Dives stay easy: mostly easy questions, one single-show question, hard and voice ones are rare', () => {
+  let easy = 0, hard = 0, voice = 0;
+  for (let d = 0; d < 300; d++) {
+    const dive = getQuestionsForSeed(`e${d}`, 'all', 7);
+    easy += dive.filter((q) => q.level === 'easy').length;
+    hard += dive.filter((q) => q.level === 'hard').length;
+    voice += dive.filter((q) => q.family === 'voice').length;
+    assert.ok(dive.filter((q) => /^franchise:/.test(q.topicGroup || '')).length <= 1);
+    assert.ok(dive.filter((q) => q.level === 'hard').length <= 1);
+  }
+  assert.ok(easy / 2100 > 0.6, `only ${easy} easy`);
+  assert.ok(hard / 2100 < 0.04, `${hard} hard`);
+  assert.ok(voice <= 30, `${voice} voice`);
+});
+
 test('Every kind of question turns up, and none takes over', () => {
   const count = {};
   for (let d = 0; d < 200; d++) for (const q of getQuestionsForSeed(`f${d}`, 'all', 7)) count[q.family || 'hand'] = (count[q.family || 'hand'] || 0) + 1;
   for (const fam of ['hand', 'theme', 'cast', 'twist', 'themeEra', 'genreEra', 'genrePair', 'voice', 'letter', 'studio', 'year']) {
-    assert.ok(count[fam] > 10, `${fam} only came up ${count[fam] || 0} times`);
+    assert.ok(count[fam] > (fam === 'voice' ? 0 : 10), `${fam} only came up ${count[fam] || 0} times`);
     assert.ok(count[fam] < 1400 * 0.35, `${fam} takes over`);
   }
 });

@@ -5,6 +5,7 @@
 import { fileStore, withTimeout } from './server/store.js';
 import { matchAnswer, normalizeText, damerauLevenshtein } from './public/js/engine/matcher.js';
 import { getTierForDepth } from './public/js/data/buddies.js';
+import { TOO_CLEVER_DEPTH, explainScore, hasFame, rankShare, scoreDepth as tierDepth, depthForRarity } from './public/js/engine/calibrate.js';
 
 const TOTAL_BUDGET_MS = 6500;
 const PER_CALL_MS = 3500;
@@ -40,6 +41,7 @@ export function parseVerdict(text) {
   if (typeof j.valid !== 'boolean') throw new Error('reply has no yes/no');
   return {
     valid: j.valid,
+    tooClever: j.valid && j.tooClever === true,
     canonical: clip(j.canonical, 80),
     candidateId: Number.isInteger(j.candidateId) ? j.candidateId : null,
     reason: clip(j.reason, 180)
@@ -55,8 +57,10 @@ Rules:
 - "candidates" are facts from a database. If the answer means one of them, return its id as candidateId, otherwise null. They may be unrelated.
 - For genre, theme, year, studio, episode count and source, trust the candidate facts over your memory.
 - Use the original anime or manga design. If you are not confident it is true, reject it.
+- If the prompt asks when something aired, any season, movie or ongoing run in that time counts. "aired" lists those years.
+- tooClever: true only when the answer technically fits but is a joke or an overly literal dodge of the prompt. A serious answer is never too clever, however odd or rare. Otherwise false.
 - reason: one short, plain sentence about the answer only. Never mention other correct answers.
-Reply with only JSON: {"valid": boolean, "canonical": "Full Name (Show)", "candidateId": number|null, "reason": "..."}`;
+Reply with only JSON: {"valid": boolean, "tooClever": boolean, "canonical": "Full Name (Show)", "candidateId": number|null, "reason": "..."}`;
 
 export async function callModel(provider, payload, timeoutMs, fetchImpl = fetch) {
   const body = {
@@ -133,7 +137,7 @@ export function createReferee({
     const e = byId.get(key);
     if (key.startsWith('anime')) {
       const themes = e.themes || (e.tags || []).filter((t) => t.rank >= 60).slice(0, 12).map((t) => t.name);
-      return { id: e.id, anime: e.canonical, japaneseTitle: e.titleRomaji, year: e.seasonYear, format: e.format, episodes: e.episodes, studios: e.studioNames, genres: e.genres, themes, source: e.source };
+      return { id: e.id, anime: e.canonical, japaneseTitle: e.titleRomaji, year: e.seasonYear, aired: e.aired, format: e.format, episodes: e.episodes, studios: e.studioNames, genres: e.genres, themes, source: e.source };
     }
     return { id: e.id, character: e.name, from: e.primaryAnimeTitle, gender: e.gender, about: clip(e.description, 260) };
   }
@@ -141,34 +145,40 @@ export function createReferee({
   function scoreDepth(question, candidateKey, canonical) {
     // A nickname for something already on the list scores as that answer
     const known = matchAnswer(question, canonical);
-    if (known.matched && known.matchType === 'exact') return { depth: known.depth, pct: known.pct, canonical: known.answer.canonical };
+    if (known.matched && known.matchType === 'exact') return { depth: known.depth, pct: known.pct, canonical: known.answer.canonical, why: known.why };
     const sorted = question.answers.map((a) => a.depth).sort((a, b) => a - b);
     const type = candidateKey?.split(':')[0];
     const pops = question.answers.map((a) => a.pop).filter(Number.isFinite);
     if (candidateKey && type === question.entityType && pops.length > 1) {
       const listed = question.answers.find((a) => a.entityId === byId.get(candidateKey).id);
-      if (listed) return { depth: listed.depth, pct: listed.pct, canonical: listed.canonical };
+      if (listed) return { depth: listed.depth, pct: listed.pct, canonical: listed.canonical, why: explainScore(question, listed.pop) };
       const pop = popOf(candidateKey);
       const hi = Math.max(...pops);
       const lo = Math.min(...pops);
       const gap = hi > lo ? Math.min(1, Math.max(0, (pop - lo) / (hi - lo))) : 0.5;
-      const rank = pops.filter((p) => p > pop).length / pops.length;
-      return { depth: Math.round(50 + (0.6 * (1 - gap) + 0.4 * rank) * 950), pct: 0 };
+      const rank = rankShare(pops, pop, false);
+      const depth = hasFame(question.answers, question.entityType)
+        ? tierDepth(pop, rank, question.entityType, pops.length)
+        : depthForRarity(0.6 * (1 - gap) + 0.4 * rank);
+      return { depth, pct: 0, why: explainScore(question, pop, false) };
     }
-    return { depth: Math.min(UNKNOWN_DEPTH_CAP, sorted[sorted.length >> 1] || UNKNOWN_DEPTH_CAP), pct: 0 };
+    return { depth: Math.min(UNKNOWN_DEPTH_CAP, sorted[sorted.length >> 1] || UNKNOWN_DEPTH_CAP), pct: 0, why: `Not in our data, so ${UNKNOWN_DEPTH_CAP}m at most.` };
   }
 
   const keyFor = (question, input) => `${question.id}|${normalizeText(input, true)}`;
 
   function publicVerdict(question, v) {
     if (!v.valid) return { valid: false, matched: false, canonical: null, depth: 0, pct: 0, tier: getTierForDepth(0), reason: v.reason };
-    const s = scoreDepth(question, v.candidateKey, v.canonical);
+    const s = v.tooClever
+      ? { depth: TOO_CLEVER_DEPTH, pct: 0, canonical: v.canonical, why: 'Right, but a bit of a cheat.' }
+      : scoreDepth(question, v.candidateKey, v.canonical);
     return {
       valid: true,
       matched: true,
       canonical: s.canonical || v.canonical,
       depth: s.depth,
       pct: s.pct,
+      why: s.why || '',
       tier: getTierForDepth(s.depth),
       reason: v.reason
     };
@@ -232,6 +242,7 @@ export function createReferee({
           valid: v.valid,
           canonical: v.canonical || clip(input, 80),
           candidateKey,
+          ...(v.tooClever ? { tooClever: true } : {}),
           reason: v.reason,
           prompt: question.prompt,
           input: clip(input, 80),
@@ -277,6 +288,7 @@ export function createReferee({
       const e = candidateKey && byId.get(candidateKey);
       const ruling = {
         ...old,
+        tooClever: false,
         valid: Boolean(valid),
         candidateKey,
         canonical: e ? (e.name ? `${e.name} (${e.primaryAnimeTitle})` : e.canonical) : old?.canonical || clip(input, 80),

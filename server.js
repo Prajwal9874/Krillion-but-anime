@@ -139,6 +139,7 @@ function buildPublicRoomState(room, viewerId) {
         canonical: sub?.canonical || null,
         depth: sub?.depth || 0,
         pct: sub?.pct || 0,
+        why: sub?.why || '',
         tier: sub?.tier || null,
         matchType: sub?.matchType || 'miss',
         reason: sub?.reason || '',
@@ -229,6 +230,7 @@ function resolveCurrentRound(room) {
       canonical: sub.canonical,
       depth: sub.depth,
       pct: sub.pct,
+      why: sub.why || '',
       tier: sub.tier,
       matchType: sub.matchType,
       reason: sub.reason || '',
@@ -648,6 +650,7 @@ export function createServer(options = {}) {
             canonical: verdict?.matched ? verdict.canonical : result.answer ? result.answer.canonical : null,
             depth: from.depth,
             pct: from.pct,
+            why: from.why || '',
             tier: from.tier,
             matchType: verdict?.matched ? 'referee' : result.matchType,
             autoCorrected: Boolean(result.autoCorrected),
@@ -694,7 +697,7 @@ export function createServer(options = {}) {
             return sendJson(res, 409, { error: 'That round changed. Try again.' });
           }
           target.totalDepth += v.depth - sub.depth;
-          Object.assign(sub, { rawInput: answer, matched: v.matched, canonical: v.canonical, depth: v.depth, pct: v.pct, tier: v.tier, matchType: v.matched ? 'referee' : 'miss', reason: v.reason, judged: true });
+          Object.assign(sub, { rawInput: answer, matched: v.matched, canonical: v.canonical, depth: v.depth, pct: v.pct, why: v.why || '', tier: v.tier, matchType: v.matched ? 'referee' : 'miss', reason: v.reason, judged: true });
           const row = room.history[room.history.length - 1]?.submissions.find((x) => x.playerId === target.id);
           if (row) Object.assign(row, sub);
           broadcastRoom(room);

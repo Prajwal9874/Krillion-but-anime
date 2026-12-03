@@ -5,6 +5,7 @@ import { getSprite } from './sprites.js';
 
 const SHOW = {
   plankton: { kana: 'ポチャン', call: 'Plankton', bits: 26, ms: 1300, visit: null, shake: 0 },
+  'too-clever': { kana: 'ズコー', call: 'Too clever!', bits: 20, ms: 1300, visit: null, shake: 3 },
   schooler: { kana: 'スイスイ', call: 'Schooler!', bits: 44, ms: 1500, visit: 'school', shake: 2 },
   rare: { kana: 'キラキラ', call: 'Rare!', bits: 70, ms: 1700, visit: 'jellies', shake: 4 },
   'deep-cut': { kana: 'ゴゴゴゴ', call: 'Deep cut!!', bits: 110, ms: 2000, visit: 'octo', shake: 7 },

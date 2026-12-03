@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { PACKS, CURATED_QUESTIONS } from '../rules/curatedQuestions.js';
 import { SEED_ANSWERS } from '../rules/seedAnswers.js';
 import { DYNAMIC_RULES, generateProceduralQuestions } from '../rules/dynamicQuestions.js';
+import { createLevels, isVoice } from '../rules/difficulty.js';
 import { generateQuestions, packQuestions } from '../rules/generatedQuestions.js';
-import { calibratePool } from '../public/js/engine/calibrate.js';
+import { calibratePool, funFactor } from '../public/js/engine/calibrate.js';
 import { normalizeAlias, stripParenthetical } from './lib/normalize.mjs';
 
 export { calibratePool };
@@ -22,6 +23,14 @@ function animePop(anime) {
 
 function charPop(char) {
   return 0.7 * Math.log1p(char.favourites || 0) + 0.3 * Math.log1p(char.animePopularity || 0);
+}
+
+const THIS_YEAR = new Date().getFullYear();
+function airRuns(a) {
+  const to = a.status === 'RELEASING' ? THIS_YEAR : Math.max(a.startYear, a.endYear || a.startYear);
+  // A short series spread over many years (a few OVAs, say) was not on air the whole time
+  if (to - a.startYear > 2 && (a.episodes || 99) < 24) return [[a.startYear, a.startYear, a.format], [to, to, a.format]];
+  return [[a.startYear, to, a.format]];
 }
 
 /**
@@ -48,6 +57,35 @@ export function repairFranchises(entities) {
       a.franchiseRootId = main.id;
       a.isSequel = a !== main;
     }
+    // Every stretch of years in which any season or movie of this series aired
+    const runs = group.filter((a) => a.startYear && a.status !== 'NOT_YET_RELEASED' && a.format !== 'MUSIC').flatMap(airRuns);
+    for (const a of group) a.aired = runs;
+    // "Naruto Shippuden" is a fine way to say Naruto. Movies only lend their full titles.
+    for (const a of group) {
+      if (a === main || a.format === 'MUSIC' || a.status === 'NOT_YET_RELEASED') continue;
+      const extra = [a.canonical, a.titleEnglish, a.titleRomaji].map(normalizeAlias).filter((t) => t.length > 3);
+      main.seriesAliases = [...new Set([...(main.seriesAliases || []), ...extra])];
+    }
+  }
+  // A nickname never takes the real title of a more popular, different series
+  const titleOwner = new Map();
+  for (const a of entities.anime) {
+    for (const t of [a.canonical, a.titleEnglish, a.titleRomaji].map(normalizeAlias).filter(Boolean)) {
+      if ((a.popularity || 0) > (titleOwner.get(t)?.popularity || 0)) titleOwner.set(t, a);
+    }
+  }
+  for (const a of entities.anime) {
+    a.aliases = (a.aliases || []).filter((t) => {
+      const o = titleOwner.get(t);
+      return !o || o.franchiseRootId === a.franchiseRootId || (o.popularity || 0) <= (a.popularity || 0) || normalizeAlias(a.canonical) === t;
+    });
+  }
+  // Only names that no other series uses
+  const owners = new Map();
+  for (const a of entities.anime) for (const t of a.aliases || []) owners.set(t, (owners.get(t) || new Set()).add(a.franchiseRootId));
+  for (const a of entities.anime) {
+    if (!a.seriesAliases) continue;
+    a.aliases = [...new Set([...(a.aliases || []), ...a.seriesAliases.filter((t) => !owners.has(t) || owners.get(t).size === 1)])];
   }
   return entities;
 }
@@ -114,7 +152,7 @@ function findMatchingCharacter(ans, animeHint, idx) {
 
   for (const raw of lookups) {
     const norm = normalizeAlias(raw);
-    const candidates = idx.charsByName.get(norm) || idx.charsByName.get(`~${looseName(raw)}`) || [];
+    const candidates = [...new Set([...(idx.charsByName.get(norm) || []), ...(idx.charsByName.get(`~${looseName(raw)}`) || [])])];
     if (candidates.length === 0) continue;
     if (hintNorm) {
       const scoped = candidates.filter((c) =>
@@ -183,7 +221,7 @@ export function compileQuestions({
       if (isTrait) continue;
       const raw = rule.query(entities, traits) || [];
       rule.entityType = raw[0]?.entityType;
-      const answers = calibratePool(raw, rule.id, warnings);
+      const answers = calibratePool(raw, rule.id, warnings, rule.entityType);
 
       if (answers.length < minDynamicAnswers) {
         const msg = `Dynamic rule "${rule.id}" produced only ${answers.length} answers (minimum ${minDynamicAnswers}).`;
@@ -201,7 +239,7 @@ export function compileQuestions({
     const procedural = generateProceduralQuestions(entities, traits, minProceduralAnswers);
     for (const p of procedural) {
       if (seenIds.has(p.id)) continue;
-      const answers = calibratePool(p.candidates, p.id, warnings);
+      const answers = calibratePool(p.candidates, p.id, warnings, p.candidates[0]?.entityType);
       if (answers.length < minProceduralAnswers) continue;
       seenIds.add(p.id);
       compiled.push(buildQuestionEntry({ ...p, entityType: p.candidates[0]?.entityType }, answers));
@@ -227,6 +265,7 @@ export function compileQuestions({
     const resolvedItems = q.answers.map((ans) => {
       const aliases = new Set(ans.aliases || []);
       let matchedPop = null;
+      let fun;
       let entityId = null;
       const showHint = q.seedRule ? ans.canonical.match(/\(([^)]*)\)/)?.[1] : q.animeHint;
 
@@ -235,6 +274,7 @@ export function compileQuestions({
         if (matched) {
           entityId = matched.id;
           matchedPop = charPop(matched);
+          fun = funFactor(matched.favourites, matched.animePopularity);
           for (const al of matched.aliases || []) aliases.add(al);
         }
       } else if (idx && q.entityType === 'anime') {
@@ -242,11 +282,12 @@ export function compileQuestions({
         if (matched) {
           entityId = matched.id;
           matchedPop = animePop(matched);
+          fun = funFactor(matched.favourites, matched.popularity);
           for (const al of matched.aliases || []) aliases.add(al);
         }
       }
 
-      return { ans, aliases, matchedPop, entityId };
+      return { ans, aliases, matchedPop, entityId, fun };
     });
 
     const matchedPops = resolvedItems
@@ -281,6 +322,8 @@ export function compileQuestions({
         canonical: item.ans.canonical,
         aliases: Array.from(item.aliases),
         pop,
+        fun: item.fun,
+        fixedDepth: item.ans.depth, // set by hand
         entityId: item.entityId
       };
     });
@@ -294,7 +337,7 @@ export function compileQuestions({
       for (const v of verified) if (!have.has(v.entityId)) candidates.push(v);
     }
 
-    const answers = calibratePool(candidates, q.id, warnings);
+    const answers = calibratePool(candidates, q.id, warnings, q.entityType);
     if (answers.length === 0) {
       throw new Error(`Curated question ${q.id} compiled to 0 answers`);
     }
@@ -349,6 +392,7 @@ export function slimEntities(entities) {
     anime: entities.anime.map((a) => ({
       id: a.id, canonical: a.canonical, titleRomaji: a.titleRomaji, aliases: a.aliases, seasonYear: a.seasonYear, format: a.format,
       episodes: a.episodes, studioNames: a.studioNames, genres: a.genres, source: a.source, popularity: a.popularity,
+      aired: (a.aired || []).slice(0, 12).map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)),
       themes: (a.tags || []).filter((t) => t.rank >= 60).slice(0, 12).map((t) => t.name)
     })),
     characters: entities.characters.map((c) => ({
@@ -395,9 +439,15 @@ export function runBuild({
     console.warn(`  ${w}`);
   }
 
+  const { questions: generated, removed } = entities ? generateQuestions(entities, questions) : { questions: [], removed: {} };
+  if (entities) {
+    const levelOf = createLevels(entities);
+    for (const q of questions) q.level = levelOf(q, q.answers.map((a) => a.entityId));
+    for (const q of generated) q.level = levelOf(q, q.pool.map((e) => e.id));
+    for (const q of [...questions, ...generated]) if (isVoice(q)) q.family = 'voice';
+  }
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(outputPath, formatQuestionsModule(PACKS, questions), 'utf8');
-  const { questions: generated, removed } = entities ? generateQuestions(entities, questions) : { questions: [], removed: {} };
   const { table, packed } = packQuestions(generated);
   const rows = (list) => list.map((x) => JSON.stringify(x)).join(',\n');
   fs.writeFileSync(

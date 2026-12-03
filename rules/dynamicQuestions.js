@@ -1,4 +1,5 @@
 import { normalizeAlias, stripParenthetical } from '../scripts/lib/normalize.mjs';
+import { funFactor } from '../public/js/engine/calibrate.js';
 
 /**
  * Layer 3B: Declarative Dynamic Rules & Procedural Compound Templates
@@ -22,6 +23,12 @@ function hasStudio(anime, pattern) {
   return (anime.studioNames || []).some((s) => s.toLowerCase().includes(p));
 }
 
+/** Did any season or movie of this series air in these years? Pass `format` to count only that kind. */
+export function airedIn(a, lo, hi, format = null) {
+  if (a.aired?.length) return a.aired.some(([from, to, f]) => from <= hi && to >= lo && (!format || f === format));
+  return Boolean(a.seasonYear) && a.seasonYear >= lo && a.seasonYear <= hi && (!format || a.format === format);
+}
+
 function animePop(anime) {
   return Math.log1p(anime.popularity || 0);
 }
@@ -39,6 +46,7 @@ function toAnimeCandidate(anime, extraAliases = []) {
     canonical: anime.canonical,
     aliases: Array.from(aliases),
     pop: animePop(anime),
+    fun: funFactor(anime.favourites, anime.popularity),
     entityId: anime.id,
     entityType: 'anime'
   };
@@ -68,6 +76,7 @@ export function dedupeByFranchise(matchedAnime, allAnime = []) {
         canonical: `${root.canonical} (${stripParenthetical(best.canonical)})`,
         aliases: Array.from(new Set([...(best.aliases || []), ...(root.aliases || [])])),
         pop: animePop(best),
+        fun: funFactor(best.favourites, best.popularity),
         entityId: best.id,
         entityType: 'anime'
       };
@@ -91,6 +100,7 @@ function toCharacterCandidate(char, includeShowSuffix = true, showScopedShortAli
     canonical,
     aliases: Array.from(aliases),
     pop: charPop(char),
+    fun: funFactor(char.favourites, char.animePopularity),
     entityId: char.id,
     entityType: 'character'
   };
@@ -335,22 +345,22 @@ export const DYNAMIC_RULES = [
     id: 'creators-2024-2025-hits',
     pack: 'creators',
     topicGroup: 'era:modern-2024',
-    prompt: 'Name a popular anime that premiered (Season 1) in 2024 or newer',
-    hint: 'Brand-new TV series whose first season debuted between 2024 and 2026.',
+    prompt: 'Name an anime that aired in 2024 or newer',
+    hint: 'Any season or movie from 2024 on counts.',
     query: (entities) =>
       entities.anime
-        .filter((a) => !a.isSequel && a.format === 'TV' && a.seasonYear >= 2024 && a.seasonYear <= 2026)
+        .filter((a) => !a.isSequel && airedIn(a, 2024, 2099))
         .map((a) => toAnimeCandidate(a))
   },
   {
     id: 'scifi-anime-on-netflix-originals',
     pack: 'creators',
     topicGroup: 'era:2020s',
-    prompt: 'Name a 2020s anime breakout hit (2020 or newer)',
-    hint: 'Major 2020s anime series or films.',
+    prompt: 'Name a popular anime that aired in the 2020s',
+    hint: 'Any season or movie from 2020 on counts.',
     query: (entities) =>
       entities.anime
-        .filter((a) => !a.isSequel && a.seasonYear >= 2020 && a.popularity >= 50000)
+        .filter((a) => !a.isSequel && airedIn(a, 2020, 2099) && a.popularity >= 50000)
         .map((a) => toAnimeCandidate(a))
   },
   {
@@ -431,22 +441,22 @@ export const DYNAMIC_RULES = [
     id: 'scifi-90s-classics',
     pack: 'scifi',
     topicGroup: 'era:90s',
-    prompt: 'Name an anime TV series that originally aired in the 1990s',
-    hint: 'TV anime that started airing between 1990 and 1999.',
+    prompt: 'Name an anime TV series that aired in the 1990s',
+    hint: 'Any season that aired between 1990 and 1999 counts.',
     query: (entities) =>
       entities.anime
-        .filter((a) => !a.isSequel && a.format === 'TV' && a.seasonYear >= 1990 && a.seasonYear <= 1999)
+        .filter((a) => !a.isSequel && airedIn(a, 1990, 1999, 'TV'))
         .map((a) => toAnimeCandidate(a))
   },
   {
     id: 'scifi-anime-on-netflix-movies-or-ova',
     pack: 'scifi',
     topicGroup: 'era:pre90s',
-    prompt: 'Name a classic 1980s or earlier anime (pre-1990)',
+    prompt: 'Name an anime that aired before 1990',
     hint: 'TV series or films released in 1989 or earlier.',
     query: (entities) =>
       entities.anime
-        .filter((a) => !a.isSequel && a.seasonYear && a.seasonYear < 1990)
+        .filter((a) => !a.isSequel && airedIn(a, 0, 1989))
         .map((a) => toAnimeCandidate(a))
   },
   {
@@ -1140,20 +1150,17 @@ export function generateProceduralQuestions(entities, traits = null, minPoolSize
 
   // 1. [Genre] + [Era]
   const genreEraTemplates = [
-    { id: 'proc-romance-pre2015', pack: 'slice', topicGroup: 'genre:romance', genre: 'Romance', maxYear: 2014, prompt: 'Name a Romance anime released before 2015', hint: 'Root Romance anime that premiered in 2014 or earlier.' },
-    { id: 'proc-action-2000s', pack: 'shonen', topicGroup: 'genre:action', genre: 'Action', minYear: 2000, maxYear: 2009, prompt: 'Name an Action anime from the 2000s (2000–2009)', hint: 'Root Action anime that premiered between 2000 and 2009.' },
-    { id: 'proc-comedy-modern', pack: 'slice', topicGroup: 'genre:comedy', genre: 'Comedy', minYear: 2018, prompt: 'Name a Comedy anime from 2018 or newer', hint: 'Root Comedy anime that premiered in 2018 or later.' },
-    { id: 'proc-scifi-pre2010', pack: 'scifi', topicGroup: 'genre:scifi', genre: 'Sci-Fi', maxYear: 2009, prompt: 'Name a Sci-Fi anime released before 2010', hint: 'Root Sci-Fi anime that premiered in 2009 or earlier.' },
-    { id: 'proc-fantasy-2010s', pack: 'scifi', topicGroup: 'genre:fantasy', genre: 'Fantasy', minYear: 2010, maxYear: 2019, prompt: 'Name a Fantasy anime from the 2010s (2010–2019)', hint: 'Root Fantasy anime that premiered between 2010 and 2019.' }
+    { id: 'proc-romance-pre2015', pack: 'slice', topicGroup: 'genre:romance', genre: 'Romance', maxYear: 2014, prompt: 'Name a Romance anime that aired before 2015', hint: 'Any season or movie from 2014 or earlier counts.' },
+    { id: 'proc-action-2000s', pack: 'shonen', topicGroup: 'genre:action', genre: 'Action', minYear: 2000, maxYear: 2009, prompt: 'Name an Action anime that aired in the 2000s', hint: 'Any season or movie from 2000–2009 counts.' },
+    { id: 'proc-comedy-modern', pack: 'slice', topicGroup: 'genre:comedy', genre: 'Comedy', minYear: 2018, prompt: 'Name a Comedy anime that aired in 2018 or newer', hint: 'Any season or movie from 2018 on counts.' },
+    { id: 'proc-scifi-pre2010', pack: 'scifi', topicGroup: 'genre:scifi', genre: 'Sci-Fi', maxYear: 2009, prompt: 'Name a Sci-Fi anime that aired before 2010', hint: 'Any season or movie from 2009 or earlier counts.' },
+    { id: 'proc-fantasy-2010s', pack: 'scifi', topicGroup: 'genre:fantasy', genre: 'Fantasy', minYear: 2010, maxYear: 2019, prompt: 'Name a Fantasy anime that aired in the 2010s', hint: 'Any season or movie from 2010–2019 counts.' }
   ];
 
   for (const tpl of genreEraTemplates) {
     const matches = rootAnime
       .filter((a) => {
-        if (!hasGenre(a, tpl.genre) || !a.seasonYear) return false;
-        if (tpl.minYear && a.seasonYear < tpl.minYear) return false;
-        if (tpl.maxYear && a.seasonYear > tpl.maxYear) return false;
-        return true;
+        return hasGenre(a, tpl.genre) && airedIn(a, tpl.minYear || 0, tpl.maxYear || 2099);
       })
       .map((a) => toAnimeCandidate(a));
     if (matches.length >= minPoolSize) {

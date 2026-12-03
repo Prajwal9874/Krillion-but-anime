@@ -269,7 +269,8 @@ export const SEED_ANSWERS = {
     {"canonical":"Yhwach (Bleach)","aliases":["yhwach"],"manualRank":17},
     {"canonical":"Leonardo Watch (Blood Blockade Battlefront)","aliases":["leonardo watch","leo watch"],"manualRank":18},
     {"canonical":"Mei Misaki (Another)","aliases":["mei misaki","misaki mei"],"manualRank":19},
-    {"canonical":"Allen Walker (D.Gray-man)","aliases":["allen walker"],"manualRank":20}
+    {"canonical":"Allen Walker (D.Gray-man)","aliases":["allen walker"],"manualRank":20},
+    {"canonical":"Rudeus Greyrat (Mushoku Tensei)","aliases":["rudeus","rudeus greyrat","rudy"],"manualRank":21}
   ],
   'char-mentors': [
     {"canonical":"Kakashi Hatake (Naruto)","aliases":["kakashi","kakashi hatake","kakashi sensei"],"manualRank":1},
@@ -320,7 +321,7 @@ export const SEED_ANSWERS = {
     {"canonical":"Eren Yeager (Attack on Titan)","aliases":["eren","eren yeager","eren jaeger"],"manualRank":2},
     {"canonical":"Lelouch Lamperouge (Code Geass)","aliases":["lelouch","lelouch vi britannia","lelouch lamperouge"],"manualRank":3},
     {"canonical":"Guts (Berserk)","aliases":["guts"],"manualRank":4},
-    {"canonical":"Thorfinn (Vinland Saga S1)","aliases":["thorfinn"],"manualRank":5},
+    {"canonical":"Thorfinn (Vinland Saga S1)","depth":1000,"anilistId":10138,"aliases":["thorfinn"],"manualRank":5},
     {"canonical":"Kiyotaka Ayanokoji (Classroom of the Elite)","aliases":["ayanokoji","kiyotaka ayanokoji"],"manualRank":6},
     {"canonical":"Ainz Ooal Gown (Overlord)","aliases":["ainz","ainz ooal gown"],"manualRank":7},
     {"canonical":"Denji (Chainsaw Man)","aliases":["denji"],"manualRank":8},

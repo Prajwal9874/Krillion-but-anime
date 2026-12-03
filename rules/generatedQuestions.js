@@ -4,9 +4,12 @@
  * Output is compact: each question stores which entities answer it, not the answers themselves.
  */
 import { normalizeAlias } from '../scripts/lib/normalize.mjs';
+import { airedIn } from './dynamicQuestions.js';
+import { funFactor } from '../public/js/engine/calibrate.js';
 
 export const MIN_POOL = 15;
 export const MAX_POOL = 350;
+const MAX_AIRED_POOL = 700; // a series counts in every year it aired, so these lists are long
 export const MAX_CAST_POOL = 900; // a huge cast is still a fair question
 const TAG_RANK = 70; // how strongly AniList users agree the theme fits
 const SAME_POOL = 0.8; // two questions sharing this much of their answers count as duplicates
@@ -140,7 +143,7 @@ const SOURCES = [
   ['original', 'ORIGINAL', "that isn't based on anything (anime original)"]
 ];
 
-const SEQUELS = 'Sequels and later seasons count as the first series.';
+const SEQUELS = 'Sequels and later seasons count too.';
 const slug = (t) => normalizeAlias(t).replace(/\s+/g, '-');
 const an = (phrase) => `${/^[aeiou]/i.test(phrase) ? 'an' : 'a'} ${phrase}`;
 const titles = (a) => [a.titleEnglish, a.titleRomaji].map((t) => (t || '').trim()).filter(Boolean);
@@ -156,7 +159,15 @@ function listQuestions(entities) {
   const tagsOf = new Map(roots.map((a) => [a.id, new Set(a.tags.filter((t) => t.rank >= TAG_RANK).map((t) => t.name))]));
   const hasGenre = (g) => (a) => a.genres.includes(g);
   const hasTag = (t) => (a) => tagsOf.get(a.id).has(t);
-  const inEra = ([, , lo, hi]) => (a) => a.seasonYear >= lo && a.seasonYear <= hi;
+  const inEra = ([, , lo, hi]) => (a) => airedIn(a, lo, hi);
+  const movies = entities.anime.filter((a) => a.format === 'MOVIE' && a.startYear !== null && a.status !== 'NOT_YET_RELEASED');
+  for (const m of movies) if (!tagsOf.has(m.id)) tagsOf.set(m.id, new Set(m.tags.filter((t) => t.rank >= TAG_RANK).map((t) => t.name)));
+  const family = new Map();
+  for (const a of entities.anime) {
+    if (!family.has(a.franchiseRootId)) family.set(a.franchiseRootId, []);
+    family.get(a.franchiseRootId).push(a);
+  }
+  const hasSeason = (test) => (a) => (family.get(a.franchiseRootId) || [a]).some((x) => x.format === 'TV' && x.episodes && x.status !== 'RELEASING' && test(x.episodes));
   const add = (q) => out.push({ entityType: 'anime', ...q });
 
   // Subjects that eras and twists attach to. `noun` takes an optional word in front: "an early-2010s anime with ghosts".
@@ -214,7 +225,7 @@ function listQuestions(entities) {
   // 4. Theme or genre + time period
   for (const s of subjects) {
     for (const era of ERAS) {
-      add({ id: `g-${s.key}-${era[0]}`, family: s.kind === 'theme' ? 'themeEra' : 'genreEra', pack: s.pack, topicGroup: s.topic, prompt: `Name ${s.noun(`${era[1]} `)}`, hint: `First aired ${era[4]}. ${SEQUELS}`, pool: s.pool.filter(inEra(era)) });
+      add({ id: `g-${s.key}-${era[0]}`, family: s.kind === 'theme' ? 'themeEra' : 'genreEra', pack: s.pack, topicGroup: s.topic, maxPool: MAX_AIRED_POOL, prompt: s.kind === 'theme' ? `Name ${s.noun()}, aired ${era[4]}` : `Name ${s.noun()} that aired ${era[4]}`, hint: 'Any season or movie from then counts.', pool: s.pool.filter(inEra(era)) });
     }
   }
 
@@ -236,8 +247,8 @@ function listQuestions(entities) {
   }
 
   // 7. Years and letters
-  for (const year of [...new Set(roots.map((a) => a.seasonYear))].sort()) {
-    add({ id: `g-year-${year}`, family: 'year', pack: 'creators', topicGroup: 'year', prompt: `Name an anime that first aired in ${year}`, hint: 'The year its first season or movie came out.', pool: roots.filter((a) => a.seasonYear === year) });
+  for (const year of [...new Set(roots.flatMap((a) => a.aired?.length ? a.aired.flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => from + i)) : [a.seasonYear]))].sort()) {
+    add({ id: `g-year-${year}`, family: 'year', pack: 'creators', topicGroup: 'year', prompt: `Name an anime that aired in ${year}`, hint: 'Any season or movie from that year counts.', maxPool: MAX_AIRED_POOL, pool: roots.filter((a) => airedIn(a, year, year)) });
   }
   for (const letter of 'abcdefghijklmnopqrstuvwxyz') {
     const starts = (a) => titles(a).some((t) => t.toLowerCase().startsWith(letter));
@@ -255,9 +266,9 @@ function listQuestions(entities) {
       add({ id: `g-${s.key}-${id}`, family: 'twist', pack: s.pack, topicGroup: s.topic, prompt, hint, pool: s.pool.filter(test), ...more });
     const named = (rest) => `Name ${s.noun()}${rest}`;
     const comma = s.kind === 'theme' ? ', ' : ' ';
-    twist('short', named(`${comma}with 13 episodes or fewer in its first season`), `TV series only. ${SEQUELS}`, (a) => a.format === 'TV' && a.episodes && a.episodes <= 13);
-    twist('long', named(`${comma}with 24 or more episodes in its first series`), `TV series only. ${SEQUELS}`, (a) => a.format === 'TV' && a.episodes >= 24);
-    twist('movie', `Name ${s.noun('', 'anime movie')}`, 'Movies that are not sequels or spin-offs of a TV series.', (a) => a.format === 'MOVIE');
+    twist('short', named(`${comma}with a season of 13 episodes or fewer`), 'Any TV season counts.', hasSeason((n) => n <= 13));
+    twist('long', named(`${comma}with a season of 24 episodes or more`), 'Any TV season counts.', hasSeason((n) => n >= 24));
+    twist('movie', `Name ${s.noun('', 'anime movie')}`, 'Any movie counts, including ones from a TV series.', () => true, { pool: movies.filter(s.test) });
     twist('oneword', named(`${comma}with a one-word title`), 'English or Japanese title that is a single word.', (a) => titles(a).some(isOneWord), { titleRule: 'oneword' });
     twist('girl-lead', named(`${comma}with a female lead`), `Going by AniList. ${SEQUELS}`, hasTag('Female Protagonist'));
     twist('boy-lead', named(`${comma}with a male lead`), `Going by AniList. ${SEQUELS}`, hasTag('Male Protagonist'));
@@ -292,7 +303,7 @@ export function generateQuestions(entities, existing = []) {
   for (const q of listQuestions(entities)) {
     const pool = [...new Map(q.pool.map((e) => [e.id, e])).values()];
     if (pool.length < MIN_POOL) { removed.small += 1; continue; }
-    if (pool.length > (q.entityType === 'character' ? MAX_CAST_POOL : MAX_POOL)) { removed.broad += 1; continue; }
+    if (pool.length > (q.maxPool || (q.entityType === 'character' ? MAX_CAST_POOL : MAX_POOL))) { removed.broad += 1; continue; }
     const keys = pool.map((e) => `${q.entityType}:${e.id}`);
     const shared = new Map();
     for (const k of keys) for (const n of index.get(k) || []) shared.set(n, (shared.get(n) || 0) + 1);
@@ -322,13 +333,13 @@ export function packQuestions(questions) {
       at.set(key, table.length);
       table.push(
         type === 'anime'
-          ? [e.id, name, titles(e).find((t) => t !== name) || 0, aliases, round(animePop(e))]
-          : [e.id, name, bareTitle(e.primaryAnimeTitle || '') || 0, aliases, round(charPop(e))]
+          ? [e.id, name, titles(e).find((t) => t !== name) || 0, aliases, round(animePop(e)), funFactor(e.favourites, e.popularity)]
+          : [e.id, name, bareTitle(e.primaryAnimeTitle || '') || 0, aliases, round(charPop(e)), funFactor(e.favourites, e.animePopularity)]
       );
     }
     return at.get(key);
   };
-  const packed = questions.map(({ pool, ...q }) => {
+  const packed = questions.map(({ pool, maxPool, ...q }) => {
     const ids = pool.map((e) => indexOf(q.entityType, e)).sort((a, b) => a - b);
     return { ...q, pool: ids.map((n, i) => (n - (i ? ids[i - 1] : 0)).toString(36)).join('.') };
   });

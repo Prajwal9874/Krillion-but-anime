@@ -330,7 +330,7 @@ export const CURATED_QUESTIONS = [
       { canonical: 'Female Titan', aliases: ['female titan'], manualRank: 6 },
       { canonical: 'Jaw Titan', aliases: ['jaw titan', 'jaws titan'], manualRank: 7 },
       { canonical: 'War Hammer Titan', aliases: ['war hammer titan', 'warhammer titan'], manualRank: 8 },
-      { canonical: 'Cart Titan', aliases: ['cart titan'], manualRank: 9 }
+      { canonical: 'Cart Titan', depth: 600, aliases: ['cart titan'], manualRank: 9 }
     ]
   },
   {
@@ -923,7 +923,7 @@ export const CURATED_QUESTIONS = [
       { canonical: 'Ainz Ooal Gown / Nazarick (Overlord)', aliases: ['nazarick', 'ainz ooal gown'], manualRank: 12 },
       { canonical: 'Special Fire Force Company 8 (Fire Force)', aliases: ['company 8', 'special fire force company 8'], manualRank: 13 },
       { canonical: 'Team Gurren / Dai-Gurren Brigade (Gurren Lagann)', aliases: ['team dai-gurren', 'dai gurren brigade', 'team gurren'], manualRank: 14 },
-      { canonical: 'NERV (Evangelion)', aliases: ['nerv'], manualRank: 15 },
+      { canonical: 'NERV (Evangelion)', depth: 850, aliases: ['nerv'], manualRank: 15 },
       { canonical: 'Passione (JoJo Part 5)', aliases: ['passione'], manualRank: 16 },
       { canonical: 'Golden Dawn (Black Clover)', aliases: ['golden dawn'], manualRank: 17 },
       { canonical: 'Black Knights (Code Geass)', aliases: ['black knights', 'the black knights'], manualRank: 18 },

@@ -132,7 +132,7 @@ function openHelpModal() {
       <ul>
         <li>7 anime prompts per dive. 30 seconds each.</li>
         <li>Name one thing that fits. There are no choices to pick from.</li>
-        <li>Rare answers sink you deep, up to 1,000m. Obvious ones float.</li>
+        <li>Every right answer earns at least 100m, and rarer ones go deeper. Most questions hide one special answer worth 1,000m.</li>
         <li>English, romaji, short names and small typos all count.</li>
         <li>If your answer isn't on our list, an AI referee checks it. Guess as often as you like until time runs out.</li>
         <li>A perfect dive reaches the trench floor at 7,000m.</li>
@@ -145,7 +145,7 @@ function openHelpModal() {
           (t) => `
           <div class="mini-row">
             <span><strong style="color:${t.color}">${escapeHtml(t.name)}</strong> (${escapeHtml(t.subtitle)})</span>
-            <span class="mono">${t.min === 0 ? '0m' : `${t.min}–${t.max}m`}</span>
+            <span class="mono">${t.max}m</span>
           </div>`
         ).join('')}
       </div>
@@ -688,6 +688,7 @@ async function submitSoloAnswer(rawInput, isFinal) {
     canonical: res.answer ? res.answer.canonical : null,
     depth: res.depth,
     pct: res.pct,
+    why: res.why || '',
     tier: res.tier,
     matchType: res.matchType,
     reason: verdict?.reason || (res.matched ? '' : lastTry?.reason || ''),
@@ -700,6 +701,7 @@ async function submitSoloAnswer(rawInput, isFinal) {
       canonical: verdict.canonical,
       depth: verdict.depth,
       pct: verdict.pct,
+      why: verdict.why || '',
       tier: verdict.tier,
       matchType: 'referee'
     });
@@ -762,8 +764,8 @@ function showSoloResult(entry) {
     <p class="result-q">${
       entry.matched
         ? entry.matchType === 'referee'
-          ? `Referee: ${escapeHtml(entry.reason || 'That counts.')}`
-          : `About ${entry.pct}% of divers say this.${corrected}`
+          ? `Referee: ${escapeHtml(entry.reason || 'That counts.')} ${escapeHtml(entry.why || '')}`
+          : `${escapeHtml(entry.why || '')}${corrected}`
         : `${entry.reason ? `Referee: ${escapeHtml(entry.reason)} ` : ''}${tries.length > 1 ? `You tried ${tries.length} answers.` : ''}`
     }</p>
     ${canOverrule
@@ -800,6 +802,7 @@ function showSoloResult(entry) {
         canonical: verdict.canonical,
         depth: verdict.depth,
         pct: verdict.pct,
+        why: verdict.why || '',
         tier: verdict.tier,
         reason: verdict.reason,
         judged: true,
@@ -1417,7 +1420,7 @@ function renderRoomView() {
                       <div style=" color:var(--text-muted);">
                         ${
                           sub.matched
-                            ? `Picked <strong>${escapeHtml(sub.canonical)}</strong> (${sub.pct}%)${
+                            ? `Picked <strong>${escapeHtml(sub.canonical)}</strong>${sub.why ? `. ${escapeHtml(sub.why)}` : ''}${
                                 sub.matchType === 'fuzzy' && sub.rawInput && sub.rawInput.toLowerCase() !== String(sub.canonical || '').toLowerCase()
                                   ? ` <span class="ans-pill" style="margin-left:4px; padding:2px 7px; ">Auto-corrected "${escapeHtml(sub.rawInput)}" &rarr; ${escapeHtml(sub.canonical)}</span>`
                                   : ''

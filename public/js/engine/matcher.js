@@ -1,5 +1,6 @@
 import { QUESTIONS } from '../data/questions.js';
 import { getTierForDepth } from '../data/buddies.js';
+import { explainScore } from './calibrate.js';
 
 /**
  * Normalize text for resilient anime title / character matching.
@@ -141,17 +142,29 @@ function makeMiss() {
     answer: null,
     depth: 0,
     pct: 0,
+    why: '',
     tier: getTierForDepth(0),
     matchType: 'miss',
     autoCorrected: false
   };
 }
 
+// "Haikyuu season 3" scores the same as "Haikyuu"
+const SEASON = / ((the )?final season|season \d+|s\d+|\d+(st|nd|rd|th) season)( part \d+)?$/;
+
+export function matchAnswer(question, rawInput) {
+  const found = matchExactInput(question, rawInput);
+  if (found.matched || question?.entityType !== 'anime') return found;
+  const typed = normalizeText(rawInput);
+  const show = typed.replace(SEASON, '');
+  return show && show !== typed ? matchExactInput(question, show) : found;
+}
+
 /**
  * Match a player's typed answer against a question with strict anti-guessing
  * and Damerau-Levenshtein (OSA) autocorrection.
  */
-export function matchAnswer(question, rawInput) {
+function matchExactInput(question, rawInput) {
   const norm = normalizeText(rawInput, false);
   const normRomaji = normalizeText(rawInput, true);
 
@@ -177,6 +190,7 @@ export function matchAnswer(question, rawInput) {
           depth: ans.depth,
           pct: ans.pct,
           tier: getTierForDepth(ans.depth),
+          why: `${ans.depth === 1000 ? 'The top answer for this question! ' : ''}${ans.set ? 'Score picked by hand.' : explainScore(question, ans.pop)}`,
           matchType: 'exact',
           autoCorrected: false
         };
@@ -193,6 +207,7 @@ export function matchAnswer(question, rawInput) {
           depth: ans.depth,
           pct: ans.pct,
           tier: getTierForDepth(ans.depth),
+          why: `${ans.depth === 1000 ? 'The top answer for this question! ' : ''}${ans.set ? 'Score picked by hand.' : explainScore(question, ans.pop)}`,
           matchType: 'exact',
           autoCorrected: false
         };
@@ -251,6 +266,7 @@ export function matchAnswer(question, rawInput) {
         depth: ans.depth,
         pct: ans.pct,
         tier: getTierForDepth(ans.depth),
+        why: `${ans.depth === 1000 ? 'The top answer for this question! ' : ''}${ans.set ? 'Score picked by hand.' : explainScore(question, ans.pop)}`,
         matchType: 'fuzzy',
         autoCorrected: true
       };
@@ -296,6 +312,7 @@ export function matchAnswer(question, rawInput) {
           depth: ans.depth,
           pct: ans.pct,
           tier: getTierForDepth(ans.depth),
+          why: `${ans.depth === 1000 ? 'The top answer for this question! ' : ''}${ans.set ? 'Score picked by hand.' : explainScore(question, ans.pop)}`,
           matchType: 'fuzzy',
           autoCorrected: true
         };
@@ -355,7 +372,11 @@ export function getDiveNumber(dateStr) {
 }
 
 // How often each kind of question comes up. Without this, the huge families would drown out the rest.
-const FAMILY_WEIGHT = { hand: 3, theme: 2, cast: 2, twist: 3, themeEra: 1.5, genreEra: 1, genrePair: 1, voice: 1, letter: 1, studio: 0.7, year: 0.5 };
+const FAMILY_WEIGHT = { hand: 3, theme: 2, cast: 1.5, twist: 3, themeEra: 1.5, genreEra: 1, genrePair: 1, voice: 0.5, letter: 1, studio: 0.7, year: 0.5 };
+
+// A dive is mostly easy questions. Hard ones (old shows, voice actors, niche topics) are an occasional extra.
+const MAX_MEDIUM = 2;
+const HARD_DIVE_CHANCE = 0.15;
 
 /**
  * Picks a dive's questions. Same seed and same `seen` list give the same questions.
@@ -382,10 +403,16 @@ export function getQuestionsForSeed(seedStr, pack = 'all', count = 7, questionPo
   const picked = [];
   const topics = new Set();
   const weight = { ...FAMILY_WEIGHT };
-  const newTopic = (q) => !q.topicGroup || !topics.has(q.topicGroup);
+  // All questions about a single show share one slot, so nobody is stuck on shows they haven't seen
+  const topicOf = (q) => (/^franchise:/.test(q.topicGroup || '') ? 'one show' : q.topicGroup);
+  const newTopic = (q) => !q.topicGroup || !topics.has(topicOf(q));
+  const room = { medium: Math.min(MAX_MEDIUM, Math.ceil(count * 0.3)), hard: rng() < HARD_DIVE_CHANCE ? 1 : 0 };
+  const fits = (q) => !q.level || q.level === 'easy' || room[q.level] > 0;
+  const notHard = (q) => q.level !== 'hard';
   const take = (list, q) => {
     list.splice(list.indexOf(q), 1);
-    if (q.topicGroup) topics.add(q.topicGroup);
+    if (q.topicGroup) topics.add(topicOf(q));
+    if (q.level in room) room[q.level] -= 1;
     picked.push(q);
   };
   const takeFresh = (test) => {
@@ -399,7 +426,9 @@ export function getQuestionsForSeed(seedStr, pack = 'all', count = 7, questionPo
   };
 
   while (picked.length < count) {
-    if (takeFresh(newTopic) || takeFresh(() => true)) continue;
+    // Stick to the mix while it lasts, then loosen: more medium, repeat topics, and hard last
+    const steps = [(q) => fits(q) && newTopic(q), (q) => notHard(q) && newTopic(q), notHard, newTopic, () => true];
+    if (steps.some(takeFresh)) continue;
     const q = old.find(newTopic) || old[0];
     if (!q) break;
     take(old, q);

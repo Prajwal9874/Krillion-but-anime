@@ -35,6 +35,9 @@ query FetchAnimePage($page: Int!, $perPage: Int!) {
       format
       episodes
       seasonYear
+      status
+      startDate { year }
+      endDate { year }
       countryOfOrigin
       source
       popularity
@@ -110,9 +113,17 @@ query DeepCast($ids: [Int], $charPage: Int!) {
 }
 `;
 
+// Adds when each entry started and ended, for downloads made before those were included
+export const DATES_QUERY = `
+query AirDates($ids: [Int]) {
+  Page(page: 1, perPage: 50) {
+    media(type: ANIME, id_in: $ids) { id status startDate { year } endDate { year } }
+  }
+}
+`;
+
 const CAST_PAGE = 25;
-const MIN_FAVOURITES = 15; // side characters below this are too obscure to be fair answers...
-const MIN_FAVOURITES_DEEP = 5; // ...except in very popular shows, where fans know them
+const MIN_FAVOURITES = 5; // side characters below this are too obscure to be fair answers
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -287,7 +298,10 @@ export function normalizeRawToEntities(rawMediaList) {
       aliases,
       format: m.format || null,
       episodes: m.episodes ?? null,
-      seasonYear: m.seasonYear ?? null,
+      seasonYear: m.seasonYear ?? m.startDate?.year ?? null,
+      status: m.status || null,
+      startYear: m.startDate?.year ?? m.seasonYear ?? null,
+      endYear: m.endDate?.year ?? null,
       countryOfOrigin: m.countryOfOrigin || null,
       source: m.source || null,
       popularity: m.popularity || 0,
@@ -309,7 +323,7 @@ export function normalizeRawToEntities(rawMediaList) {
       const fav = node.favourites || 0;
 
       // Filter out ultra-obscure background characters
-      const keep = role === 'MAIN' || (role === 'SUPPORTING' && fav >= (m.castPage ? MIN_FAVOURITES_DEEP : MIN_FAVOURITES));
+      const keep = role === 'MAIN' || (role === 'SUPPORTING' && fav >= MIN_FAVOURITES);
       if (!keep) continue;
 
       if (!rawCharAccum.has(node.id)) {
@@ -427,6 +441,20 @@ export function normalizeRawToEntities(rawMediaList) {
   };
 }
 
+export async function fetchDates({ rawDump, save, rpm = 28, post = postAniListQuery }) {
+  const byId = new Map(rawDump.media.map((m) => [m.id, m]));
+  const todo = rawDump.media.filter((m) => !m.startDate).map((m) => m.id);
+  for (let i = 0; i < todo.length; i += 50) {
+    const started = Date.now();
+    const { data } = await post({ query: DATES_QUERY, variables: { ids: todo.slice(i, i + 50) } });
+    for (const { id, status, startDate, endDate } of data?.Page?.media || []) Object.assign(byId.get(id), { status, startDate, endDate });
+    save();
+    console.log(`📅 Dates: ${Math.min(i + 50, todo.length)}/${todo.length}`);
+    const wait = Math.ceil(60000 / Math.max(5, rpm)) - (Date.now() - started);
+    if (wait > 0) await sleep(wait);
+  }
+}
+
 /** Entries of the most popular franchises whose cast was cut off at 25. */
 export function pickDeepTargets(media, entities, franchiseCount = 300) {
   const rootOf = new Map(entities.anime.map((a) => [a.id, a.franchiseRootId]));
@@ -443,7 +471,7 @@ export function pickDeepTargets(media, entities, franchiseCount = 300) {
 export function castIsFinished(edges, hasNextPage) {
   if (!hasNextPage || edges.length === 0) return true;
   const last = edges[edges.length - 1];
-  return last.role === 'BACKGROUND' || (last.role === 'SUPPORTING' && (last.node?.favourites || 0) < MIN_FAVOURITES_DEEP);
+  return last.role === 'BACKGROUND' || (last.role === 'SUPPORTING' && (last.node?.favourites || 0) < MIN_FAVOURITES);
 }
 
 /** Downloads the rest of the cast. Saves after every request, so it can be stopped and resumed. */
@@ -489,7 +517,9 @@ export async function runIngestion({
   rpm = Number(process.env.ANILIST_RPM || 28),
   fresh = false,
   normalizeOnly = false,
-  deep = false
+  deep = false,
+  dates = false,
+  franchiseCount = 300
 } = {}) {
   const dataDir = path.join(rootDir, 'data');
   const rawPath = path.join(dataDir, 'raw-anilist.json');
@@ -548,8 +578,10 @@ export async function runIngestion({
     }
   }
 
+  if (dates) await fetchDates({ rawDump, rpm, save: () => fs.writeFileSync(rawPath, JSON.stringify(rawDump)) });
+
   if (deep) {
-    const targets = pickDeepTargets(rawDump.media, normalizeRawToEntities(rawDump.media));
+    const targets = pickDeepTargets(rawDump.media, normalizeRawToEntities(rawDump.media), franchiseCount);
     console.log(`👥 Getting full casts for ${targets.length} entries...`);
     await fetchDeepCasts({ rawDump, targets, rpm, save: () => fs.writeFileSync(rawPath, JSON.stringify(rawDump)) });
   }
@@ -572,8 +604,10 @@ if (isMain) {
   runIngestion({
     targetCount,
     fresh: args.has('--fresh'),
-    normalizeOnly: args.has('--normalize-only') || args.has('--deep'),
-    deep: args.has('--deep')
+    normalizeOnly: args.has('--normalize-only') || args.has('--deep') || args.has('--dates'),
+    deep: args.has('--deep'),
+    dates: args.has('--dates'),
+    franchiseCount: Number(process.argv.find((a) => a.startsWith('--series='))?.split('=')[1] || 300)
   }).catch((err) => {
     console.error('❌ Ingestion failed:', err);
     process.exit(1);
