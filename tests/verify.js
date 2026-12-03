@@ -36,7 +36,7 @@ async function testAsync(name, fn) {
   console.log(`  ✓ ${name}`);
 }
 
-console.log('\nRunning Anikrillion verification suite...\n');
+console.log('\nRunning Anillion verification suite...\n');
 
 test('Question bank integrity & pack coverage', () => {
   assert.ok(QUESTIONS.length >= 40, `Expected >= 40 questions, got ${QUESTIONS.length}`);
@@ -296,7 +296,7 @@ test('Tiers, ranks, and buddies definitions', () => {
   assert.equal(getTierForDepth(0).id, 'miss');
   assert.deepEqual(TIER_DEPTHS.map((d) => getTierForDepth(d).id), ['plankton', 'too-clever', 'schooler', 'rare', 'deep-cut', 'krillion']);
   assert.deepEqual(TIER_DEPTHS.map((d) => getTierForDepth(d).max), TIER_DEPTHS, 'the help screen shows the real scores');
-  assert.equal(getOverallRank(6200, 7).title, 'Abyssal Otaku Legend');
+  assert.equal(getOverallRank(6200, 7).title, 'Hashira Legend');
   assert.ok(DIVE_BUDDIES.length >= 8);
 });
 
@@ -703,7 +703,7 @@ await testAsync('Live multiplayer HTTP + SSE server end-to-end flow', async () =
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.ok(html.includes('ANIKRILLION'));
+    assert.ok(html.includes('ANILLION'));
 
     // 2. Host creates a room
     const createRes = await fetch(`${baseUrl}/api/rooms`, {

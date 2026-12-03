@@ -506,7 +506,7 @@ export function createServer(options = {}) {
             return sendJson(res, 409, { error: 'Dive already in progress! Wait for the host to start a rematch.' });
           }
           if (room.players.size >= 16) {
-            return sendJson(res, 409, { error: 'This submarine is full (max 16 divers).' });
+            return sendJson(res, 409, { error: 'This room is full (max 16 players).' });
           }
           const playerId = makeId(8);
           const player = {
@@ -800,6 +800,6 @@ if (isMain) {
 
   server.listen(PORT, () => {
     console.log(`  Referee: ${referee.providers.map((p) => p.model).join(', ') || 'off (no API key found)'}`);
-    console.log(`\n  🌊 Anikrillion server diving at http://localhost:${PORT}\n`);
+    console.log(`\n  🏯 Anillion server running at http://localhost:${PORT}\n`);
   });
 }

@@ -1,38 +1,26 @@
 /**
  * Full-screen "correct answer" celebration. Bigger tiers get a bigger show.
  */
-import { getSprite } from './sprites.js';
+import { spriteUrl } from './sprites.js';
 
 const SHOW = {
-  plankton: { kana: 'ポチャン', call: 'Plankton', bits: 26, ms: 1300, visit: null, shake: 0 },
-  'too-clever': { kana: 'ズコー', call: 'Too clever!', bits: 20, ms: 1300, visit: null, shake: 3 },
-  schooler: { kana: 'スイスイ', call: 'Schooler!', bits: 44, ms: 1500, visit: 'school', shake: 2 },
-  rare: { kana: 'キラキラ', call: 'Rare!', bits: 70, ms: 1700, visit: 'jellies', shake: 4 },
-  'deep-cut': { kana: 'ゴゴゴゴ', call: 'Deep cut!!', bits: 110, ms: 2000, visit: 'octo', shake: 7 },
-  krillion: { kana: 'ドドドドン', call: 'One in an Anikrillion!!', bits: 190, ms: 2700, visit: 'leviathan', shake: 12 }
+  plankton: { kana: '虫の呼吸', call: 'Shinobu', bits: 26, ms: 1400, shake: 0, shape: 'wing' },
+  'too-clever': { kana: '音の呼吸', call: 'Tengen: too clever!', bits: 30, ms: 1500, shake: 3, shape: 'spark' },
+  schooler: { kana: '恋の呼吸', call: 'Mitsuri!', bits: 44, ms: 1600, shake: 2, shape: 'heart' },
+  rare: { kana: '炎の呼吸', call: 'Rengoku!', bits: 80, ms: 1800, shake: 5, shape: 'flame' },
+  'deep-cut': { kana: '風の呼吸', call: 'Sanemi!!', bits: 120, ms: 2100, shake: 8, shape: 'slash' },
+  krillion: { kana: '岩の呼吸', call: 'One in an Anillion!!', bits: 190, ms: 2800, shake: 13, shape: 'rock' }
+};
+// Little shapes for each breathing style, as 5x5 bitmaps
+const SHAPES = {
+  wing: [17, 27, 14, 27, 17], spark: [4, 4, 31, 4, 4], heart: [10, 31, 31, 14, 4],
+  flame: [4, 12, 14, 31, 14], slash: [1, 2, 4, 8, 16], rock: [14, 31, 31, 31, 14]
 };
 
 let stopCurrent = () => {};
 
 export function cancelCelebration() {
   stopCurrent();
-}
-
-function makeVisitors(kind, W, H) {
-  const v = (sprite, x, y, vx, vy, k) => ({ sprite, x, y, vx, vy, k });
-  if (kind === 'school') {
-    return Array.from({ length: 12 }, (_, i) =>
-      v('golden-koi', W + 10 + (i % 6) * 22 + Math.random() * 10, H * 0.35 + Math.floor(i / 6) * 46 + Math.random() * 46, -W * 0.95, 0, 1)
-    );
-  }
-  if (kind === 'jellies') {
-    return Array.from({ length: 9 }, (_, i) =>
-      v('abyssal-jelly', W * ((i + 0.3) / 9), H + 10 + Math.random() * 60, 0, -H * 0.85, i % 3 ? 1 : 2)
-    );
-  }
-  if (kind === 'octo') return [v('mecha-octo', W / 2 - 49, H, 0, -H * 0.62, 7)];
-  if (kind === 'leviathan') return [v('leviathan', W, H * 0.5, -W * 0.8, 0, 11)];
-  return [];
 }
 
 export function celebrate({ tier, depth, answer, streak = 0 }) {
@@ -49,12 +37,14 @@ export function celebrate({ tier, depth, answer, streak = 0 }) {
     ${big && !calm ? '<div class="fx-lines"></div>' : ''}
     <canvas class="fx-canvas"></canvas>
     <div class="fx-stamp">
+      <img class="fx-hero sprite" alt="" />
       <div class="fx-kana" lang="ja">${[...show.kana].map((c, i) => `<span style="--i:${i}">${c}</span>`).join('')}</div>
       <div class="fx-depth">+<span class="fx-num">0</span>m</div>
       <div class="fx-call"></div>
       <div class="fx-answer"></div>
       ${streak > 1 ? `<div class="fx-streak">${streak} in a row</div>` : ''}
     </div>`;
+  layer.querySelector('.fx-hero').src = spriteUrl(tier.sprite);
   layer.querySelector('.fx-call').textContent = show.call;
   layer.querySelector('.fx-answer').textContent = answer || '';
   const num = layer.querySelector('.fx-num');
@@ -63,7 +53,7 @@ export function celebrate({ tier, depth, answer, streak = 0 }) {
   let shakeAnim = null;
   if (show.shake && !calm) {
     const s = show.shake;
-    shakeAnim = document.getElementById('ocean-canvas').animate(
+    shakeAnim = document.getElementById('castle-canvas').animate(
       [0, 1, -1, 0.7, -0.6, 0.35, -0.2, 0].map((k, i) => ({
         transform: `translate(${k * s}px, ${(i % 2 ? -k : k) * s * 0.7}px) scale(1.03)`
       })),
@@ -77,7 +67,7 @@ export function celebrate({ tier, depth, answer, streak = 0 }) {
   const H = (cv.height = Math.ceil(window.innerHeight / S));
   const ctx = cv.getContext('2d');
   ctx.imageSmoothingEnabled = false;
-  const colors = tier.id === 'krillion' ? ['#ffd23f', '#ff5c8a', '#4de3ff', '#ffffff'] : [tier.color, '#ffffff', '#4de3ff'];
+  const colors = tier.id === 'krillion' ? ['#ffd23f', '#ff4d5e', '#ffffff', '#c9b68f'] : [tier.color, '#ffffff', '#ffb545'];
   const bits = calm
     ? []
     : Array.from({ length: show.bits }, (_, i) => {
@@ -90,10 +80,9 @@ export function celebrate({ tier, depth, answer, streak = 0 }) {
           vy: Math.sin(a) * speed,
           r: 1 + Math.floor(Math.random() * 3),
           c: colors[i % colors.length],
-          bubble: i % 3 === 0
+          shape: i % 2 === 0 ? SHAPES[show.shape] : null
         };
       });
-  const visitors = calm ? [] : makeVisitors(show.visit, W, H);
 
   let raf = 0;
   const start = performance.now();
@@ -105,14 +94,7 @@ export function celebrate({ tier, depth, answer, streak = 0 }) {
     num.textContent = Math.round(depth * (calm ? 1 : 1 - Math.pow(1 - Math.min(1, age / 750), 3)));
     ctx.clearRect(0, 0, W, H);
     const fade = Math.max(0, 1 - Math.max(0, age - show.ms + 400) / 400);
-    for (const v of visitors) {
-      v.x += v.vx * dt;
-      v.y += v.vy * dt;
-      const spr = getSprite(v.sprite);
-      ctx.globalAlpha = fade * (v.k > 3 ? 0.55 : 0.95);
-      ctx.drawImage(spr, Math.round(v.x), Math.round(v.y + Math.sin(age / 160 + v.x / 30) * 2), spr.width * v.k, spr.height * v.k);
-    }
-    // Two sonar rings made of square pixels
+    // Two rings made of square pixels
     if (!calm) {
       ctx.fillStyle = tier.color;
       for (const delay of [0, 180]) {
@@ -129,12 +111,15 @@ export function celebrate({ tier, depth, answer, streak = 0 }) {
     ctx.globalAlpha = fade;
     for (const b of bits) {
       b.vx *= 1 - 2.2 * dt;
-      b.vy = b.vy * (1 - 2.2 * dt) + (b.bubble ? -70 : 40) * dt;
+      b.vy = b.vy * (1 - 2.2 * dt) + (b.shape ? -30 : 40) * dt;
       b.x += b.vx * dt;
       b.y += b.vy * dt;
-      ctx.fillStyle = ctx.strokeStyle = b.c;
-      if (b.bubble) ctx.strokeRect(Math.round(b.x) + 0.5, Math.round(b.y) + 0.5, b.r + 1, b.r + 1);
-      else ctx.fillRect(Math.round(b.x), Math.round(b.y), b.r, b.r);
+      ctx.fillStyle = b.c;
+      if (b.shape) {
+        b.shape.forEach((row, j) => {
+          for (let i = 0; i < 5; i++) if (row & (16 >> i)) ctx.fillRect(Math.round(b.x) + i, Math.round(b.y) + j, 1, 1);
+        });
+      } else ctx.fillRect(Math.round(b.x), Math.round(b.y), b.r, b.r);
     }
     ctx.globalAlpha = 1;
     raf = requestAnimationFrame(frame);
