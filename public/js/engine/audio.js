@@ -77,8 +77,8 @@ class SoundEngine {
     }
 
     // Sonar chime + bubble harmonic scaled by depth
-    const baseFreq = depth >= 900 ? 523.25 : depth >= 750 ? 440 : depth >= 500 ? 392 : 330;
-    const notes = depth >= 900 ? [1, 1.25, 1.5, 2] : depth >= 750 ? [1, 1.25, 1.5] : [1, 1.25];
+    const baseFreq = depth >= 1000 ? 523.25 : depth >= 750 ? 440 : depth >= 500 ? 392 : 330;
+    const notes = depth >= 1000 ? [1, 1.25, 1.5, 2] : depth >= 750 ? [1, 1.25, 1.5] : [1, 1.25];
     notes.forEach((mult, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();

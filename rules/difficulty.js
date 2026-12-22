@@ -2,7 +2,7 @@
  * How hard a question is for somebody who mostly watches popular, recent anime.
  * easy / medium / hard goes by how many answers such a person is likely to know.
  */
-import { obscurity } from '../public/js/engine/calibrate.js';
+import { FAMOUS_BELOW, obscurity } from '../public/js/engine/calibrate.js';
 import { airedIn } from './dynamicQuestions.js';
 
 const RECENT = 2012;
@@ -50,4 +50,34 @@ export function createLevels(entities) {
     }
     return n >= EASY ? 'easy' : n >= MEDIUM ? 'medium' : 'hard';
   };
+}
+
+const MIN_FAMOUS = 4;
+const YEAR = /\b(19|20)\d\d/;
+const TWIST = /but NOT|who is NOT|episodes?\b|starting with|one-word|\bboth\b/;
+// Hand-written questions about one show. Generated ones carry the show in their topicGroup.
+const ONE_SHOW_IDS = new Set([
+  'shonen-akatsuki', 'shonen-straw-hat', 'shonen-hashira', 'shonen-domain-expansions', 'shonen-bleach-captains', 'shonen-dragonball-forms',
+  'shonen-jojo-parts', 'shonen-titan-shifters', 'shonen-phantom-troupe', 'shonen-fma-homunculi', 'shonen-onepiece-warlords', 'char-mha-class1a',
+  'shonen-jinchuriki', 'shonen-stands-jojo', 'shonen-bleach-espada', 'shonen-fate-servants', 'shonen-dragonball-fusions', 'shonen-straw-hat-villains',
+  'shonen-fma-state-alchemists', 'char-black-clover-captains', 'shonen-jujutsu-curses', 'shonen-hunter-ants', 'shonen-demon-slayer-upper-moons',
+  'shonen-demon-slayer-breath', 'char-onepiece-devil-fruits', 'shonen-jjk-sorcerers', 'shonen-chainsaw-devils', 'shonen-haikyuu-teams',
+  'char-sensei-kuroko-gom', 'slice-isekai-quartet'
+]);
+
+/**
+ * How a question may be used in a new dive.
+ * oneShow: about a single show, one per dive at most.
+ * benched: asks about a year, has too few answers that nearly everybody knows, or is about a show fewer people have
+ * seen. Never picked again.
+ * twist: a second condition, a rule about the title or length, or a hard subject. One per dive at most.
+ */
+export function markMix(q, answers) {
+  const generatedShow = /^franchise:/.test(q.topicGroup || '');
+  const famous = answers.filter((a) => a.depth < FAMOUS_BELOW).length;
+  if (generatedShow || ONE_SHOW_IDS.has(q.id)) q.oneShow = true;
+  const aboutYears = YEAR.test(q.prompt) || /^(year|themeEra|genreEra)$/.test(q.family || '');
+  if (aboutYears || famous < MIN_FAMOUS || (q.oneShow && q.level === 'hard')) q.benched = true;
+  // Show titles can have commas of their own
+  if (TWIST.test(q.prompt) || q.level === 'hard' || (!q.oneShow && /, /.test(q.prompt.replace(/\([^)]*\)/g, '')))) q.twist = true;
 }

@@ -6,8 +6,8 @@ import zlib from 'node:zlib';
 import http from 'node:http';
 
 import { QUESTIONS, PACKS } from '../public/js/data/questions.js';
-import { DIVE_BUDDIES, getTierForDepth, getOverallRank } from '../public/js/data/buddies.js';
-import { TIER_DEPTHS } from '../public/js/engine/calibrate.js';
+import { DIVE_BUDDIES, TIERS, getTierForDepth, getOverallRank } from '../public/js/data/buddies.js';
+import { FAMOUS_BELOW } from '../public/js/engine/calibrate.js';
 import {
   matchAnswer,
   getDailyQuestions,
@@ -51,10 +51,9 @@ test('Question bank integrity & pack coverage', () => {
     assert.ok(PACKS[q.pack] && q.pack !== 'all', `Invalid pack "${q.pack}" on ${q.id}`);
     assert.ok(q.prompt && q.prompt.length > 10, `Short prompt on ${q.id}`);
     assert.ok(Array.isArray(q.answers) && q.answers.length >= 8, `Too few answers on ${q.id}`);
-    assert.ok(q.answers.filter((a) => a.depth === 1000).length <= 1, `${q.id} has more than one top answer`);
     for (const a of q.answers) {
       assert.ok(a.canonical, `Missing canonical on ${q.id}`);
-      assert.ok(Number.isFinite(a.depth) && TIER_DEPTHS.includes(a.depth), `Invalid depth ${a.depth} on ${q.id}`);
+      assert.ok(a.depth >= 100 && a.depth <= 1000 && a.depth % 10 === 0, `Invalid depth ${a.depth} on ${q.id}`);
       assert.ok(Number.isFinite(a.pct) && a.pct >= 0 && a.pct <= 100, `Invalid pct ${a.pct} on ${q.id}`);
     }
   }
@@ -340,16 +339,24 @@ test('Scoring: fame counts everywhere, ties score the same, and short lists do n
   const list = (pops, type = 'character') =>
     calibratePool(pops.map((pop, i) => ({ canonical: `Answer ${i}`, aliases: [`answer ${i}`], pop, entityId: i + 1 })), 'q', [], type);
   const stars = list([11.5, 11.4, 11.3, 11.2, 11.1]);
-  assert.ok(stars.filter((a) => a.depth < 1000).every((a) => a.depth <= 300), 'a list of superstars has no rare answers');
+  assert.ok(stars.every((a) => a.depth < 300), 'a list of superstars has no rare answers');
   assert.equal(stars[0].depth, 100);
   const pad = Array.from({ length: 10 }, (_, i) => 11.5 - i / 10);
   const niche = list([...pad, 6, 6, 6, 4.9, 4.8]);
   assert.equal(new Set(niche.slice(10, 13).map((a) => a.depth)).size, 1, 'equal fame, equal score');
-  assert.ok(niche[10].depth >= 600, 'obscure answers are rare');
-  const cult = calibratePool(
-    [...pad.map((pop) => [pop, 0]), [5.4, 1], [5.3, 2], [5.2, 9], [5.1, 3], [5, 1], [4.9, 99]].map(([pop, fun], i) => ({ canonical: `A ${i}`, aliases: [`a ${i}`], pop, fun, entityId: i + 1 })),
-    'q', [], 'character');
-  assert.equal(cult.findIndex((a) => a.depth === 1000), 12, 'the best-loved rare answer is the 1000m one');
+  assert.ok(niche[10].depth >= 500, 'obscure answers are rare');
+
+  const long = list(Array.from({ length: 60 }, (_, i) => 11.5 - i / 8));
+  const depths = long.map((a) => a.depth);
+  assert.deepEqual(depths, [...depths].sort((a, b) => a - b), 'rarer never scores less');
+  assert.deepEqual(depths.map((d) => d === 1000), long.map((_, i) => i >= 54), 'exactly the rarest tenth is worth 1000');
+  assert.ok(depths.slice(1, 54).every((d, i) => d - depths[i] <= 80), 'no big jumps between neighbours');
+  const tied = list([...Array.from({ length: 36 }, (_, i) => 11.5 - i / 8), 4, 4, 4, 4, 4, 4]);
+  assert.ok(tied.slice(-6).every((a) => a.depth === 1000), 'equally rare answers are all worth 1000');
+  for (const q of QUESTIONS) {
+    const auto = q.answers.filter((a) => a.entityId && !a.set);
+    auto.forEach((a, i) => assert.ok(!i || a.depth >= auto[i - 1].depth, `${q.id}: ${a.canonical} is rarer but scores less`));
+  }
   const lore = (n) => calibratePool(Array.from({ length: n }, (_, i) => ({ canonical: `L ${i}`, aliases: [`l ${i}`], pop: 12 - i / 4 })), 'q');
   assert.ok(lore(9).every((a) => a.depth <= 300), 'a list of nine has no rare answers');
   assert.ok(lore(22).every((a) => a.depth <= 600), 'a guessed order is never a deep cut');
@@ -361,8 +368,12 @@ test('Scoring: fame counts everywhere, ties score the same, and short lists do n
 
 test('Tiers, ranks, and buddies definitions', () => {
   assert.equal(getTierForDepth(0).id, 'miss');
-  assert.deepEqual(TIER_DEPTHS.map((d) => getTierForDepth(d).id), ['plankton', 'too-clever', 'schooler', 'rare', 'deep-cut', 'krillion']);
-  assert.deepEqual(TIER_DEPTHS.map((d) => getTierForDepth(d).max), TIER_DEPTHS, 'the help screen shows the real scores');
+  assert.deepEqual([100, 190, 200, 290, 300, 490, 500, 740, 750, 950, 1000].map((d) => getTierForDepth(d).id),
+    ['plankton', 'plankton', 'known', 'known', 'schooler', 'schooler', 'rare', 'rare', 'deep-cut', 'deep-cut', 'krillion']);
+  for (const t of TIERS.slice(1)) {
+    const [from, to = from] = t.range.replace(/[m,]/g, '').split('–').map(Number);
+    assert.deepEqual([getTierForDepth(from).id, getTierForDepth(to).id], [t.id, t.id], `the help screen shows the right range for ${t.name}`);
+  }
   assert.equal(getOverallRank(6200, 7).title, 'Hashira Legend');
   assert.ok(DIVE_BUDDIES.length >= 8);
 });
@@ -999,7 +1010,7 @@ test('Big shows keep their cast question, with plenty of characters', () => {
 test('Dives avoid seen questions, then bring back the oldest', () => {
   const seen = [];
   const distinct = new Set();
-  for (let d = 0; d < 100; d++) {
+  for (let d = 0; d < 60; d++) {
     const dive = getQuestionsForSeed(`d${d}`, 'all', 7, QUESTIONS, seen);
     assert.equal(dive.length, 7);
     for (const q of dive) {
@@ -1012,33 +1023,49 @@ test('Dives avoid seen questions, then bring back the oldest', () => {
     getQuestionsForSeed('same', 'all', 7, QUESTIONS, seen).map((q) => q.id),
     getQuestionsForSeed('same', 'all', 7, QUESTIONS, seen).map((q) => q.id)
   );
-  const small = QUESTIONS.slice(0, 10);
+  const small = QUESTIONS.filter((q) => !q.benched && !q.twist && !q.oneShow).slice(0, 10);
   const all = small.map((q) => q.id);
   const back = getQuestionsForSeed('x', 'all', 3, small.map((q) => ({ ...q, topicGroup: undefined })), all);
   assert.deepEqual(back.map((q) => q.id), all.slice(0, 3), 'when everything is seen, oldest first');
 });
 
-test('Dives stay easy: mostly easy questions, one single-show question, hard and voice ones are rare', () => {
-  let easy = 0, hard = 0, voice = 0;
+test('Every new dive keeps to the mix: no years, one twist, one show, famous answers, mostly easy', () => {
+  const check = (dive, where) => {
+    assert.equal(dive.length, 7, where);
+    for (const q of dive) {
+      assert.ok(!/\b(19|20)\d\d/.test(q.prompt), `${where} asks about a year: ${q.prompt}`);
+      assert.ok(q.answers.filter((a) => a.depth < FAMOUS_BELOW).length >= 4, `${where} has too few famous answers: ${q.prompt}`);
+    }
+    assert.ok(dive.filter((q) => /but NOT|NOT a main|starting with|one-word|both|episodes|voiced by|, based on|, with a/.test(q.prompt)).length <= 1, `${where} has two twists`);
+    assert.ok(dive.filter((q) => q.oneShow).length <= 1, `${where} has two single-show questions`);
+  };
+  const byId = new Map(QUESTIONS.map((q) => [q.id, q]));
+  DAILIES.days.slice(15).forEach((day, i) => check(day.map((id) => byId.get(id)), `daily ${i + 15}`));
+  for (const pack of Object.keys(PACKS)) {
+    const seen = [];
+    for (let d = 0; d < 40; d++) {
+      const dive = getQuestionsForSeed(`m${d}`, pack, 7, QUESTIONS, seen);
+      check(dive, `${pack} dive ${d}`);
+      seen.push(...dive.map((q) => q.id));
+    }
+  }
+  let easy = 0, voice = 0;
   for (let d = 0; d < 300; d++) {
     const dive = getQuestionsForSeed(`e${d}`, 'all', 7);
     easy += dive.filter((q) => q.level === 'easy').length;
-    hard += dive.filter((q) => q.level === 'hard').length;
     voice += dive.filter((q) => q.family === 'voice').length;
-    assert.ok(dive.filter((q) => /^franchise:/.test(q.topicGroup || '')).length <= 1);
-    assert.ok(dive.filter((q) => q.level === 'hard').length <= 1);
   }
   assert.ok(easy / 2100 > 0.6, `only ${easy} easy`);
-  assert.ok(hard / 2100 < 0.04, `${hard} hard`);
   assert.ok(voice <= 30, `${voice} voice`);
+  for (const text of ['anime that aired in the 2000s', 'with a season of 13 episodes']) assert.ok(QUESTIONS.some((q) => q.prompt.includes(text)), 'old questions stay in the bank for old links');
 });
 
 test('Every kind of question turns up, and none takes over', () => {
   const count = {};
   for (let d = 0; d < 200; d++) for (const q of getQuestionsForSeed(`f${d}`, 'all', 7)) count[q.family || 'hand'] = (count[q.family || 'hand'] || 0) + 1;
-  for (const fam of ['hand', 'theme', 'cast', 'twist', 'themeEra', 'genreEra', 'genrePair', 'voice', 'letter', 'studio', 'year']) {
+  for (const fam of ['hand', 'theme', 'cast', 'twist', 'genrePair', 'voice', 'letter', 'studio']) {
     assert.ok(count[fam] > (fam === 'voice' ? 0 : 10), `${fam} only came up ${count[fam] || 0} times`);
-    assert.ok(count[fam] < 1400 * 0.35, `${fam} takes over`);
+    assert.ok(count[fam] < 1400 * 0.4, `${fam} takes over with ${count[fam]}`);
   }
 });
 

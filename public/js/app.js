@@ -8,6 +8,7 @@ import {
   getDiveNumber,
   getDailyQuestions,
   getQuestionsForSeed,
+  inPlay,
   questionsByIds,
   encodeChallenge,
   decodeChallenge
@@ -149,7 +150,8 @@ function openHelpModal() {
       <ul>
         <li>7 anime prompts per dive. 30 seconds each.</li>
         <li>Name one thing that fits. There are no choices to pick from.</li>
-        <li>Every right answer earns at least 100m, and rarer ones go deeper. Most questions hide one special answer worth 1,000m.</li>
+        <li>Every right answer earns at least 100m, and the rarer it is, the more it earns.</li>
+        <li>On most questions, the rarest tenth of the answers are worth 1,000m each.</li>
         <li>English, romaji, short names and small typos all count.</li>
         <li>If your answer isn't on our list, an AI referee checks it. Guess as often as you like until time runs out.</li>
         <li>A perfect dive reaches Muzan's hall at 7,000m.</li>
@@ -163,7 +165,7 @@ function openHelpModal() {
           (t) => `
           <div class="mini-row tier-row">
             <span class="tier-name">${t.sprite ? faceImg(t.sprite, 40) : '<i class="face"></i>'}<span><strong style="color:${t.color}">${escapeHtml(t.name)}</strong><small>${escapeHtml(t.subtitle)}</small></span></span>
-            <span class="mono" style="color:${t.color}">${t.max}m</span>
+            <span class="mono" style="color:${t.color}">${t.range}</span>
           </div>`
         ).join('')}
       </div>
@@ -329,7 +331,7 @@ function renderHome(prefillRoomCode = '') {
               <button class="pack-row" type="button" data-pack="${p.id}">
                 <i style="--c:${p.accent}"></i>
                 <span class="name">${escapeHtml(p.name)}</span>
-                <span class="count">${QUESTIONS.filter((q) => q.pack === p.id).length} prompts</span>
+                <span class="count">${QUESTIONS.filter((q) => q.pack === p.id && inPlay(q)).length} prompts</span>
                 <span class="desc">${escapeHtml(p.description)}</span>
               </button>`
           )
@@ -382,7 +384,7 @@ function showHero(b) {
 
 function countUnseen() {
   const seen = new Set(loadSeen());
-  return QUESTIONS.filter((q) => !seen.has(q.id)).length;
+  return QUESTIONS.filter((q) => inPlay(q) && !seen.has(q.id)).length;
 }
 
 function renderArchive() {

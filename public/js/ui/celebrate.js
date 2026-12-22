@@ -5,7 +5,7 @@ import { spriteUrl } from './sprites.js';
 
 const SHOW = {
   plankton: { kana: '虫の呼吸', call: 'Shinobu', bits: 26, ms: 1400, shake: 0, shape: 'wing' },
-  'too-clever': { kana: '音の呼吸', call: 'Tengen: too clever!', bits: 30, ms: 1500, shake: 3, shape: 'spark' },
+  known: { kana: '音の呼吸', call: 'Tengen!', bits: 30, ms: 1500, shake: 3, shape: 'spark' },
   schooler: { kana: '恋の呼吸', call: 'Mitsuri!', bits: 44, ms: 1600, shake: 2, shape: 'heart' },
   rare: { kana: '炎の呼吸', call: 'Rengoku!', bits: 80, ms: 1800, shake: 5, shape: 'flame' },
   'deep-cut': { kana: '風の呼吸', call: 'Sanemi!!', bits: 120, ms: 2100, shake: 8, shape: 'slash' },

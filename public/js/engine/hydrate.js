@@ -11,21 +11,21 @@ function unpackPool(pool) {
   return pool.split('.').map((step) => (n += parseInt(step, 36)));
 }
 
-function toCandidate(q, [id, name, extra, aliases, pop, fun]) {
+function toCandidate(q, [id, name, extra, aliases, pop]) {
   const own = normalizeAlias(name);
   if (q.entityType === 'character') {
     const list = [own, ...aliases];
     if (q.shortNames) list.push(...own.split(' ').filter((p) => p.length >= 3));
-    return { canonical: q.withShow && extra ? `${name} (${extra})` : name, aliases: list, pop, fun, entityId: id };
+    return { canonical: q.withShow && extra ? `${name} (${extra})` : name, aliases: list, pop, entityId: id };
   }
   const titles = [name, extra].filter(Boolean);
-  if (!q.titleRule) return { canonical: name, aliases: [own, ...titles.map(normalizeAlias), ...aliases], pop, fun, entityId: id };
+  if (!q.titleRule) return { canonical: name, aliases: [own, ...titles.map(normalizeAlias), ...aliases], pop, entityId: id };
   // "Starts with K" and "one-word title": only titles that follow the rule may be typed
   const letter = q.titleRule.startsWith('starts:') ? q.titleRule.slice(7) : null;
   const fits = (t) => (letter ? t.trim().toLowerCase().startsWith(letter) : isOneWord(t));
   const shown = titles.find(fits) || name;
   const ok = (al) => (letter ? al.startsWith(letter) : !al.includes(' '));
-  return { canonical: shown, aliases: [normalizeAlias(shown), ...aliases.filter(ok)], pop, fun, entityId: id };
+  return { canonical: shown, aliases: [normalizeAlias(shown), ...aliases.filter(ok)], pop, entityId: id };
 }
 
 export function hydrateQuestions(table, packed) {

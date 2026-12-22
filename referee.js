@@ -6,7 +6,7 @@ import { fileStore, withTimeout } from './server/store.js';
 import { createTitleFinder } from './server/titles.js';
 import { matchAnswer, normalizeText, damerauLevenshtein } from './public/js/engine/matcher.js';
 import { getTierForDepth } from './public/js/data/buddies.js';
-import { TOO_CLEVER_DEPTH, explainScore, hasFame, rankShare, scoreDepth as tierDepth, depthForRarity } from './public/js/engine/calibrate.js';
+import { TOO_CLEVER_DEPTH, explainScore, hasFame, rankShare, scoreDepth as depthFor } from './public/js/engine/calibrate.js';
 
 const TOTAL_BUDGET_MS = 6500;
 const PER_CALL_MS = 3500;
@@ -161,13 +161,8 @@ export function createReferee({
       const listed = question.answers.find((a) => a.entityId === byId.get(candidateKey).id);
       if (listed) return { depth: listed.depth, pct: listed.pct, canonical: listed.canonical, why: explainScore(question, listed.pop) };
       const pop = popOf(candidateKey);
-      const hi = Math.max(...pops);
-      const lo = Math.min(...pops);
-      const gap = hi > lo ? Math.min(1, Math.max(0, (pop - lo) / (hi - lo))) : 0.5;
-      const rank = rankShare(pops, pop, false);
-      const depth = hasFame(question.answers, question.entityType)
-        ? tierDepth(pop, rank, question.entityType, pops.length)
-        : depthForRarity(0.6 * (1 - gap) + 0.4 * rank);
+      const fameKnown = hasFame(question.answers, question.entityType);
+      const depth = depthFor({ pop, rank: rankShare(pops, pop, false), pops, entityType: question.entityType, fameKnown });
       return { depth, pct: 0, why: explainScore(question, pop, false) };
     }
     return { depth: Math.min(UNKNOWN_DEPTH_CAP, sorted[sorted.length >> 1] || UNKNOWN_DEPTH_CAP), pct: 0, why: `Not in our data, so ${UNKNOWN_DEPTH_CAP}m at most.` };

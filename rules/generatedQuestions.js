@@ -5,7 +5,6 @@
  */
 import { normalizeAlias } from '../scripts/lib/normalize.mjs';
 import { airedIn } from './dynamicQuestions.js';
-import { funFactor } from '../public/js/engine/calibrate.js';
 
 export const MIN_POOL = 15;
 export const MAX_POOL = 350;
@@ -333,8 +332,8 @@ export function packQuestions(questions) {
       at.set(key, table.length);
       table.push(
         type === 'anime'
-          ? [e.id, name, titles(e).find((t) => t !== name) || 0, aliases, round(animePop(e)), funFactor(e.favourites, e.popularity)]
-          : [e.id, name, bareTitle(e.primaryAnimeTitle || '') || 0, aliases, round(charPop(e)), funFactor(e.favourites, e.animePopularity)]
+          ? [e.id, name, titles(e).find((t) => t !== name) || 0, aliases, round(animePop(e))]
+          : [e.id, name, bareTitle(e.primaryAnimeTitle || '') || 0, aliases, round(charPop(e))]
       );
     }
     return at.get(key);

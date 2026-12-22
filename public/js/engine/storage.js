@@ -178,7 +178,7 @@ export function recordDiveCompletion({
   if (totalDepth > save.bestDepth) save.bestDepth = totalDepth;
 
   const hasDeepCut = results.some((r) => r.depth >= 750);
-  const krillionCount = results.filter((r) => r.depth >= 900).length;
+  const krillionCount = results.filter((r) => r.depth >= 1000).length;
   save.krillionHits += krillionCount;
 
   if (mode === 'daily' && dateStr) {
