@@ -21,6 +21,7 @@ import { clockLeft, findOpenDaily, forgetUnfinished, loadUnfinished, recordDiveC
 import { planDailies } from '../scripts/plan-dailies.mjs';
 import { createServer } from '../server.js';
 import { fileStore } from '../server/store.js';
+import { createStatic } from '../server/static.js';
 import { createReferee, parseVerdict, providersFromEnv } from '../referee.js';
 import { createAuth, createLimiter } from '../server/auth.js';
 import { CURATED_QUESTIONS } from '../rules/curatedQuestions.js';
@@ -1322,6 +1323,60 @@ await testAsync('Leaderboard: the server does the scoring, answers stay hidden u
   assert.equal((await fileStore(file).getScores(day))[0].total, 5, 'an older save file still works');
   assert.ok(await fileStore(file).get('k'), 'rulings are kept');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+await testAsync('Files: a browser with the current version downloads nothing, and an edited file is sent again', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anikrillion-site-'));
+  const site = path.join(dir, 'public');
+  fs.mkdirSync(path.join(site, 'js'), { recursive: true });
+  const js = 'export const x = "naruto";\n'.repeat(500);
+  fs.writeFileSync(path.join(site, 'index.html'), '<h1>home</h1>');
+  fs.writeFileSync(path.join(site, 'js', 'a.js'), js);
+  fs.writeFileSync(path.join(site, 'pic.png'), Buffer.from([1, 2, 3]));
+  fs.writeFileSync(path.join(dir, 'secret.txt'), 'secret');
+  const files = createStatic(site);
+  await files.warmUp();
+  const server = http.createServer((req, res) => files.serve(req, res, new URL(req.url, 'http://x').pathname));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  // fetch() unpacks and hides the encoding, so ask by hand
+  const get = (url, headers = {}) => new Promise((resolve, reject) => {
+    http.get({ port: server.address().port, host: '127.0.0.1', path: url, headers }, (res) => {
+      const parts = [];
+      res.on('data', (p) => parts.push(p)).on('end', () => resolve({ status: res.statusCode, h: res.headers, body: Buffer.concat(parts) }));
+    }).on('error', reject);
+  });
+  try {
+    const br = await get('/js/a.js', { 'accept-encoding': 'gzip, deflate, br' });
+    assert.deepEqual([br.status, br.h['content-encoding'], br.h['cache-control'], br.h.vary], [200, 'br', 'no-cache', 'Accept-Encoding']);
+    assert.equal(zlib.brotliDecompressSync(br.body).toString(), js);
+    const gz = await get('/js/a.js', { 'accept-encoding': 'gzip, br;q=0' });
+    assert.equal(gz.h['content-encoding'], 'gzip');
+    assert.equal(zlib.gunzipSync(gz.body).toString(), js);
+    const raw = await get('/js/a.js');
+    assert.deepEqual([raw.h['content-encoding'], raw.body.toString()], [undefined, js]);
+    assert.match(raw.h['content-type'], /javascript/);
+
+    const same = await get('/js/a.js', { 'if-none-match': br.h.etag, 'accept-encoding': 'br' });
+    assert.deepEqual([same.status, same.body.length, same.h.etag], [304, 0, br.h.etag]);
+    assert.equal((await get('/js/a.js', { 'if-none-match': 'W/"old"' })).status, 200);
+    fs.writeFileSync(path.join(site, 'js', 'a.js'), 'export const x = "bleach";');
+    const edited = await get('/js/a.js', { 'if-none-match': br.h.etag });
+    assert.deepEqual([edited.status, edited.body.toString()], [200, 'export const x = "bleach";']);
+
+    assert.deepEqual([(await get('/pic.png', { 'accept-encoding': 'br' })).body.length, (await get('/')).body.toString()], [3, '<h1>home</h1>']);
+    assert.equal((await get('/room/abc')).body.toString(), '<h1>home</h1>');
+    assert.equal((await get('/js/missing.js')).status, 404);
+    assert.equal((await get('/js')).body.toString(), '<h1>home</h1>', 'a folder is not a file');
+    for (const bad of ['/..%2fsecret.txt', '/%2e%2e/secret.txt', '/..%5csecret.txt', '/%00', '/%zz']) {
+      const res = await get(bad);
+      assert.ok(res.status >= 400 || res.body.toString() === '<h1>home</h1>', bad);
+      assert.ok(!res.body.toString().includes('secret'), bad);
+    }
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 console.log(`\nAll ${passed} tests passed! 🌊\n`);

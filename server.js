@@ -10,23 +10,14 @@ import { PACKS, QUESTIONS } from './public/js/data/questions.js';
 import { createReferee, providersFromEnv } from './referee.js';
 import { createAuth, createLimiter } from './server/auth.js';
 import { createBoard } from './server/board.js';
+import { createStatic } from './server/static.js';
 import { memoryStore, storeFromEnv } from './server/store.js';
 import { loadEnv } from './scripts/lib/env.mjs';
 import { matchAnswer, normalizeText, getQuestionsForSeed } from './public/js/engine/matcher.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PUBLIC_DIR = path.join(__dirname, 'public');
-
-const MIME_TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon'
-};
+const site = createStatic(path.join(__dirname, 'public'));
 
 const ANIME_CODES = [
   'GOJO', 'NAMI', 'ZORO', 'ANYA', 'EREN', 'LEVI', 'DEKU', 'KIRA',
@@ -330,56 +321,6 @@ function sendJson(res, status, data) {
     'Cache-Control': 'no-store'
   });
   res.end(body);
-}
-
-function serveStatic(req, res, pathname) {
-  let rel = pathname === '/' ? '/index.html' : pathname;
-  try {
-    rel = decodeURIComponent(rel);
-  } catch {
-    res.writeHead(400);
-    res.end('Bad request');
-    return;
-  }
-
-  const resolved = path.resolve(PUBLIC_DIR, `.${rel}`);
-  if (resolved !== PUBLIC_DIR && !resolved.startsWith(PUBLIC_DIR + path.sep)) {
-    res.writeHead(403);
-    res.end('Forbidden');
-    return;
-  }
-
-  fs.stat(resolved, (err, stat) => {
-    if (err || !stat.isFile()) {
-      // Fallback to index.html for unknown non-asset paths
-      if (!path.extname(resolved)) {
-        const indexPath = path.join(PUBLIC_DIR, 'index.html');
-        fs.readFile(indexPath, (err2, data) => {
-          if (err2) {
-            res.writeHead(404);
-            res.end('Not found');
-            return;
-          }
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(data);
-        });
-        return;
-      }
-      res.writeHead(404);
-      res.end('Not found');
-      return;
-    }
-
-    const ext = path.extname(resolved).toLowerCase();
-    const mime = MIME_TYPES[ext] || 'application/octet-stream';
-    const headers = { 'Content-Type': mime, 'Cache-Control': 'no-cache' };
-    const zip = /\.(js|css|html|json|svg)$/.test(ext) && /gzip/.test(req.headers['accept-encoding'] || '');
-    if (zip) headers['Content-Encoding'] = 'gzip';
-    res.writeHead(200, headers);
-    const file = fs.createReadStream(resolved);
-    if (zip) file.pipe(zlib.createGzip()).pipe(res);
-    else file.pipe(res);
-  });
 }
 
 // Cleanup inactive rooms every 10 minutes
@@ -802,7 +743,7 @@ export function createServer(options = {}) {
       return sendJson(res, 404, { error: 'Unknown room endpoint.' });
     }
 
-    serveStatic(req, res, pathname);
+    site.serve(req, res, pathname);
   });
 }
 
@@ -841,6 +782,7 @@ if (isMain) {
     }
   };
   loadRulings();
+  site.warmUp().catch((err) => console.warn(`  Could not prepare the files: ${err.message}`));
 
   // Hosts send SIGTERM before replacing the server: let open requests finish
   process.on('SIGTERM', () => {
