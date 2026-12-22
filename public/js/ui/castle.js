@@ -135,6 +135,7 @@ export function initCastle(canvas) {
   let W = 0;
   let H = 0;
   let S = 3;
+  let level = 0.62; // how far down the screen you fall; lower on phones, where questions are taller
   let shade = null;
   let scene = 'home';
   let diverId = 'chibi-krill';
@@ -144,12 +145,16 @@ export function initCastle(canvas) {
   let cam = null;
   let mood = null; // 'plunge' | 'miss'
   let moodAt = 0;
+  let space = null; // open space for the slayer, checked a few times a second
+  let spaceAt = 0;
+  let spot = null; // where the slayer is now
   let t = 0;
   let last = performance.now();
   const embers = Array.from({ length: 40 }, (_, i) => ({ x: hash(i), y: hash(i + 50), s: 0.3 + hash(i + 90) }));
 
   function resize() {
     S = window.innerWidth < 640 ? 2 : 3;
+    level = window.innerWidth < 700 ? 0.69 : 0.62;
     W = Math.ceil(window.innerWidth / S);
     H = Math.ceil(window.innerHeight / S);
     canvas.width = W;
@@ -214,7 +219,7 @@ export function initCastle(canvas) {
   function drawRuler(camY) {
     if (scene !== 'dive') return;
     for (let m = 0; m <= max; m += 100) {
-      const y = H * 0.62 + (m / max) * DEPTH_PX - camY;
+      const y = H * level + (m / max) * DEPTH_PX - camY;
       if (y < -5 || y > H + 5) continue;
       const major = m % 500 === 0;
       px(W - (major ? 9 : 4), y, major ? 9 : 4, 1, 'rgba(255,206,140,.6)');
@@ -231,20 +236,42 @@ export function initCastle(canvas) {
     }
   }
 
-  function drawDiver(camY) {
-    if (scene !== 'dive') return;
-    const spr = getSprite(diverId);
+  /** Looks for open space between the question and the answer box, or beside them on wide screens. */
+  function findSpace() {
+    const main = document.getElementById('main-view');
+    const dock = main?.querySelector('.answer-dock .dock-inner');
+    if (!dock) return { x: W / 2, top: 0, bottom: H };
+    const parts = [...main.children].filter((el) => !el.classList.contains('answer-dock'));
+    const top = Math.max(0, ...parts.map((el) => el.getBoundingClientRect().bottom)) / S;
+    const bottom = dock.getBoundingClientRect().top / S;
+    if (bottom - top >= 62) return { x: W / 2, top, bottom };
+    return window.innerWidth >= 1000 ? { x: W / 2 + 310 / S + 44, top: 0, bottom } : null;
+  }
+
+  function drawDiver(camY, follow) {
+    if (scene !== 'dive') {
+      spot = null;
+      return;
+    }
+    if (t - spaceAt > 0.2 || t < spaceAt || !spot || calm.matches) {
+      space = findSpace();
+      spaceAt = t;
+    }
+    if (!space) return;
+    const spr = getSprite(diverId, t % 3.7 < 0.14);
     const age = performance.now() - moodAt;
-    let x = W / 2;
-    let y = H * 0.62 + (depth / max) * DEPTH_PX - camY + Math.sin(t * 2.2) * 3;
-    y = Math.max(30, Math.min(H * 0.7, y));
+    const fall = Math.min(H * (level + 0.08), H * level + (depth / max) * DEPTH_PX - camY);
+    const goal = { x: space.x, y: Math.max(space.top + 34, Math.min(space.bottom - 36, fall)) };
+    spot = spot ? { x: spot.x + (goal.x - spot.x) * follow, y: spot.y + (goal.y - spot.y) * follow } : goal;
+    let { x } = spot;
+    let y = spot.y + Math.sin(t * 2.2) * 2;
     let rot = Math.sin(t * 1.4) * 0.08;
     if (mood === 'miss' && age < 500 && !calm.matches) x += Math.sin(age / 22) * 4 * (1 - age / 500);
     if (mood === 'plunge' && age < 900 && !calm.matches) {
       rot = (age / 900) * Math.PI * 4;
       y -= Math.sin((age / 900) * Math.PI) * 10;
     }
-    for (const [r, a] of [[40, 0.05], [27, 0.07], [17, 0.1]]) {
+    for (const [r, a] of [[52, 0.025], [45, 0.03], [38, 0.035], [31, 0.04], [24, 0.05]]) {
       for (let j = -r; j < r; j += 2) {
         const w = Math.round(Math.sqrt(r * r - j * j));
         px(Math.round(x) - w, Math.round(y) + j, w * 2, 2, `rgba(255,180,90,${a})`);
@@ -253,7 +280,7 @@ export function initCastle(canvas) {
     ctx.save();
     ctx.translate(Math.round(x), Math.round(y));
     ctx.rotate(rot);
-    ctx.drawImage(spr, -spr.width, -spr.height, spr.width * 2, spr.height * 2);
+    ctx.drawImage(spr, -spr.width / 2, -spr.height / 2);
     ctx.restore();
   }
 
@@ -287,7 +314,7 @@ export function initCastle(canvas) {
     }
     drawFalling(dt > 0 ? Math.abs(cam - prev) / dt : 0);
     drawRuler(camY);
-    drawDiver(camY);
+    drawDiver(camY, follow(8));
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

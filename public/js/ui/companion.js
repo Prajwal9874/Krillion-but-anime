@@ -2,14 +2,14 @@
  * The Hashira you earned last. It flies from the score to the answer box and hovers around it
  * while you work on the next question. Only for looks: clicks go straight through it.
  */
-import { getSprite, spriteUrl } from './sprites.js';
+import { getSprite, livingImg } from './sprites.js';
 
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 const el = document.createElement('div');
 el.id = 'companion';
 el.className = 'companion hidden';
 el.setAttribute('aria-hidden', 'true');
-el.innerHTML = '<i></i><img class="sprite" alt="" />';
+el.innerHTML = '<i></i><div></div>';
 document.body.appendChild(el);
 
 let shown = null;
@@ -19,7 +19,7 @@ let last = performance.now();
 let hop = 0;
 let raf = 0;
 
-const size = () => (window.innerWidth < 700 ? 44 : 64);
+const size = () => (window.innerWidth < 700 ? 60 : 88);
 
 function frame(now) {
   const dt = Math.min(0.1, Math.max(0, now - last) / 1000);
@@ -59,7 +59,7 @@ export function setCompanion(id, color = '#ffb545', delay = 0) {
 
 function show(id, color) {
   if (shown !== id || !raf) {
-    el.querySelector('img').src = spriteUrl(id);
+    el.querySelector('div').innerHTML = livingImg(id);
     el.style.setProperty('--glow', color);
     x = window.innerWidth / 2 - size() / 2;
     y = window.innerHeight * 0.36;
