@@ -26,13 +26,15 @@ import {
   loadUnfinished,
   saveUnfinished,
   clockLeft,
-  findOpenDaily
+  findOpenDaily,
+  DEFAULT_NICKNAME
 } from './engine/storage.js';
 import { initCastle } from './ui/castle.js';
 import { setCompanion, hideCompanion } from './ui/companion.js';
 import { spriteImg, faceImg, livingImg } from './ui/sprites.js';
 import { celebrate, cancelCelebration } from './ui/celebrate.js';
-import { setupAnswerLists } from './ui/answerList.js';
+import { setupAnswerLists, setupExamples } from './ui/answerList.js';
+import { mountBoard, refreshBoard } from './ui/leaderboard.js';
 
 const mainView = document.getElementById('main-view');
 const modalBackdrop = document.getElementById('modal-backdrop');
@@ -183,7 +185,7 @@ function openBuddiesModal() {
       <button class="btn btn-ghost btn-sm" id="close-modal-btn" type="button">Done</button>
     </div>
     <div>
-      <label class="field-label" for="profile-nick-input">Your nickname (used in Friend Rooms & Challenges)</label>
+      <label class="field-label" for="profile-nick-input">Your nickname (used on the leaderboard, in rooms and in challenges)</label>
       <div class="join-row">
         <input id="profile-nick-input" class="input" maxlength="18" value="${escapeHtml(save.nickname)}" />
         <button id="save-nick-btn" class="btn btn-primary btn-sm" type="button">Save</button>
@@ -234,11 +236,12 @@ function openBuddiesModal() {
   }
 
   document.getElementById('save-nick-btn').onclick = () => {
-    const val = document.getElementById('profile-nick-input').value.trim().slice(0, 18) || 'OtakuDiver';
+    const val = document.getElementById('profile-nick-input').value.trim().slice(0, 18) || DEFAULT_NICKNAME;
     const next = loadSave();
     next.nickname = val;
     writeSave(next);
     syncHeader();
+    refreshBoard();
     showToast(`Saved nickname: ${val}`);
   };
 
@@ -252,6 +255,7 @@ function openBuddiesModal() {
       syncHeader();
       sound.playBubble();
       if (state.view === 'home' && document.getElementById('hero-btn')) showHero(getBuddy(id));
+      refreshBoard();
       openBuddiesModal();
     };
   });
@@ -303,6 +307,15 @@ function renderHome(prefillRoomCode = '') {
         </div>
       </div>
     </section>
+
+    ${
+      live
+        ? `<section class="home-block">
+      <h2 class="section-title">Today's leaderboard</h2>
+      <div id="board" class="board" aria-live="polite"></div>
+    </section>`
+        : ''
+    }
 
     <section class="home-block">
       <h2 class="section-title">Dive with friends</h2>
@@ -361,6 +374,7 @@ function renderHome(prefillRoomCode = '') {
   });
 
   if (state.liveServerAvailable) {
+    mountBoard(document.getElementById('board'), today, openBuddiesModal);
     document.getElementById('host-room-btn').onclick = createLiveRoom;
     document.getElementById('join-room-form').onsubmit = (e) => {
       e.preventDefault();
@@ -1035,6 +1049,15 @@ function renderCatchScreen() {
       </div>
     </section>
 
+    ${
+      s.mode === 'daily' && state.liveServerAvailable
+        ? `<section class="card" style="display:grid; gap:14px;">
+      <h2 class="section-title">Leaderboard</h2>
+      <div id="board" class="board" aria-live="polite"></div>
+    </section>`
+        : ''
+    }
+
     <section class="card" style="display:grid; gap:14px;">
       <div class="section-head">
         <h2 class="section-title">Your answers</h2>
@@ -1081,6 +1104,7 @@ function renderCatchScreen() {
                   ${r.tier.sprite ? faceImg(r.tier.sprite, 48) : ''}
                 </div>
               </div>
+              <div class="examples" data-examples="${idx}"></div>
               ${s.mode === 'daily' ? `<div class="answer-list" id="answers-${idx}" hidden></div>` : ''}
             </div>
           `;
@@ -1090,6 +1114,9 @@ function renderCatchScreen() {
   `;
 
   setupAnswerLists(mainView, s.results);
+  setupExamples(mainView, (i) => s.results[i]);
+  const boardEl = document.getElementById('board');
+  if (boardEl) mountBoard(boardEl, s.dateStr, openBuddiesModal);
   countUp(document.getElementById('catch-total'), 0, s.totalDepth, 1400);
   document.getElementById('share-score-btn').onclick = () =>
     copyText(buildShareSummaryText(s), 'Score card copied for Discord / chat!');
@@ -1664,11 +1691,20 @@ function renderRoomView() {
                 })
                 .join('')}
             </div>
+            <div class="examples" data-examples="${idx}"></div>
           </div>`
           )
           .join('')}
       </section>
     `;
+
+    setupExamples(mainView, (i) => {
+      const h = r.history[i];
+      return {
+        question: QUESTIONS.find((q) => q.id === h.question.id),
+        canonical: h.submissions.find((sub) => sub.playerId === myId)?.canonical
+      };
+    });
 
     document.getElementById('room-exit-btn').onclick = () => {
       leaveRoomConnection();

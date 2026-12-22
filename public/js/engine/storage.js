@@ -3,9 +3,26 @@ import { getTodayDateStr } from './matcher.js';
 
 const STORAGE_KEY = 'anikrillion_save_v1';
 
+export const DEFAULT_NICKNAME = 'OtakuDiver';
+
+const KEY_KEY = 'anikrillion_player_v1';
+let keyThisVisit = null;
+
+/** A secret that tells the leaderboard which row is yours. */
+export function playerKey() {
+  const fresh = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  try {
+    keyThisVisit ||= localStorage.getItem(KEY_KEY) || fresh();
+    localStorage.setItem(KEY_KEY, keyThisVisit);
+  } catch {
+    keyThisVisit ||= fresh(); // storage is blocked: good until the page closes
+  }
+  return keyThisVisit;
+}
+
 function defaultState() {
   return {
-    nickname: 'OtakuDiver',
+    nickname: DEFAULT_NICKNAME,
     selectedBuddyId: 'chibi-krill',
     muted: false,
     streak: 0,

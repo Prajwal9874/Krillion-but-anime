@@ -9,7 +9,8 @@ import zlib from 'node:zlib';
 import { PACKS, QUESTIONS } from './public/js/data/questions.js';
 import { createReferee, providersFromEnv } from './referee.js';
 import { createAuth, createLimiter } from './server/auth.js';
-import { storeFromEnv } from './server/store.js';
+import { createBoard } from './server/board.js';
+import { memoryStore, storeFromEnv } from './server/store.js';
 import { loadEnv } from './scripts/lib/env.mjs';
 import { matchAnswer, normalizeText, getQuestionsForSeed } from './public/js/engine/matcher.js';
 
@@ -37,6 +38,8 @@ const ANIME_CODES = [
 let referee = null;
 let auth = createAuth();
 let judgeAllowed = createLimiter();
+let boardAllowed = createLimiter();
+let board = null;
 let hostGraceMs = 10000; // how long a host may be gone (a refresh, a phone call) before someone else takes over
 
 const QUESTION_IDS = new Set(QUESTIONS.map((q) => q.id));
@@ -395,6 +398,8 @@ export function createServer(options = {}) {
   referee = options.referee || null;
   auth = options.auth || createAuth();
   judgeAllowed = options.limiter || createLimiter();
+  boardAllowed = createLimiter({ perPlayer: 40, total: 400 });
+  board = createBoard({ store: options.store || memoryStore(), getReferee: () => referee, judgeAllowed: (who) => judgeAllowed(who) });
   hostGraceMs = options.hostGraceMs ?? 10000;
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -435,6 +440,18 @@ export function createServer(options = {}) {
         return sendJson(res, 200, { verdict: known || (referee ? await referee.judge(question, input) : null) });
       } catch (err) {
         return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (pathname === '/api/board' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const who = auth.playerKey(req);
+        if (!boardAllowed(who)) return sendJson(res, 429, { error: 'Too many tries. Wait a minute.' });
+        return sendJson(res, 200, await board({ ...body, nickname: sanitizeNickname(body.nickname) }, who));
+      } catch (err) {
+        if (!err.status) console.warn(`Leaderboard: ${err.message}`);
+        return sendJson(res, err.status || 503, { error: err.status ? err.message : 'The database may be waking up.' });
       }
     }
 
@@ -800,6 +817,7 @@ if (isMain) {
   const factsPath = path.join(__dirname, 'server', 'anilist-facts.json.gz');
   const store = await storeFromEnv(process.env, path.join(__dirname, 'data', 'ai-verdicts.json'));
   const server = createServer({
+    store,
     auth: createAuth({ friendPassword: FRIEND_PASSWORD, ownerPassword: OWNER_PASSWORD, secret: SESSION_SECRET, hosted }),
     referee: createReferee({
       entities: fs.existsSync(factsPath) ? JSON.parse(zlib.gunzipSync(fs.readFileSync(factsPath))) : null,
@@ -811,7 +829,7 @@ if (isMain) {
 
   if (hosted && !FRIEND_PASSWORD && !OWNER_PASSWORD) console.warn('  WARNING: set FRIEND_PASSWORD. The game stays locked until you do.');
   if (hosted && !SESSION_SECRET) console.warn('  WARNING: set SESSION_SECRET, or everyone is signed out at every restart.');
-  if (hosted && store.name !== 'database') console.warn('  WARNING: set DATABASE_URL, or rulings are lost at every restart.');
+  if (hosted && store.name !== 'database') console.warn('  WARNING: set DATABASE_URL, or rulings and leaderboards are lost at every restart.');
 
   // A sleeping database must not stop the game from starting
   const loadRulings = async (tries = 5) => {

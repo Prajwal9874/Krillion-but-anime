@@ -366,3 +366,33 @@ body[data-scene='dive'] .app-shell { padding-bottom: 150px; }
 .answer-group-title { color: var(--c); }
 .answer-list .ans-pill { background: var(--ink-2); overflow-wrap: anywhere; }
 .answer-list .ans-pill.mine { border-color: var(--c); color: #fff; }
+
+/* Three answers you could have given */
+.examples { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.examples-label { color: var(--text-muted); font-size: 18px; margin-right: 4px; }
+.examples .ans-pill { overflow-wrap: anywhere; }
+.examples .ans-pill b { font-weight: 400; color: var(--c); }
+
+/* Daily leaderboard */
+.board { display: grid; gap: 8px; }
+.board-row { background: rgba(20, 8, 12, 0.9); border: 2px solid var(--line); }
+.board-row.you { border-color: var(--cyan); }
+.board-top { display: grid; grid-template-columns: 44px 42px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 14px; list-style: none; }
+.board-top::-webkit-details-marker { display: none; }
+summary.board-top { cursor: pointer; }
+summary.board-top:hover { background: var(--ink-2); }
+.board-rank { color: var(--text-muted); }
+.board-who { min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.board-who strong { font-weight: 400; font-size: 23px; line-height: 1.1; }
+.board-who small { color: var(--text-muted); font-size: 18px; }
+.board-pips { display: flex; gap: 4px; }
+.board-pips i { width: 12px; height: 12px; background: #14080c; border: 2px solid var(--line); }
+.board-total { font-size: 28px; color: var(--cyan); white-space: nowrap; }
+.board-answers { margin: 0; padding: 8px 14px 12px 46px; border-top: 2px solid var(--line); display: grid; gap: 2px; }
+.board-answers b { font-weight: 400; }
+.board .link-btn { justify-self: start; text-align: left; }
+@media (max-width: 600px) {
+  .board-top { grid-template-columns: 26px 42px minmax(0, 1fr) auto; gap: 8px; padding: 8px 10px; }
+  .board-total { font-size: 22px; }
+  .board-answers { padding-left: 34px; }
+}

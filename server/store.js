@@ -1,7 +1,8 @@
 /**
- * Where AI rulings and the daily AI count are kept.
+ * Where AI rulings, the daily AI count and leaderboard scores are kept.
  * Online: a Postgres database (DATABASE_URL). On your own computer: a file.
- * Both have: load(), get(key), put(key, ruling), take(day, limit)
+ * Both have: load(), get(key), put(key, ruling), take(day, limit), getScores(day), putScore(day, row)
+ * A score row is { id, nickname, buddyId, total, results, at }. Saving one again only changes the name and slayer.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,7 +14,7 @@ export function memoryStore() {
 }
 
 export function fileStore(filePath) {
-  let data = { verdicts: {}, usage: { date: '', count: 0 } };
+  let data = { verdicts: {}, usage: { date: '', count: 0 }, scores: {} };
   if (filePath && fs.existsSync(filePath)) {
     try {
       data = { ...data, ...JSON.parse(fs.readFileSync(filePath, 'utf8')) };
@@ -47,6 +48,14 @@ export function fileStore(filePath) {
       data.usage.count += 1;
       save();
       return true;
+    },
+    async getScores(day) {
+      return Object.values(data.scores[day] || {});
+    },
+    async putScore(day, row) {
+      const rows = (data.scores[day] ||= {});
+      rows[row.id] = rows[row.id] ? { ...rows[row.id], nickname: row.nickname, buddyId: row.buddyId } : row;
+      save();
     }
   };
 }
@@ -58,6 +67,9 @@ export function postgresStore(pool) {
     ready ||= (async () => {
       await pool.query('CREATE TABLE IF NOT EXISTS ai_rulings (key text PRIMARY KEY, ruling jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
       await pool.query('CREATE TABLE IF NOT EXISTS ai_usage (day date PRIMARY KEY, count integer NOT NULL)');
+      await pool.query(`CREATE TABLE IF NOT EXISTS daily_scores (
+        day date NOT NULL, player text NOT NULL, nickname text NOT NULL, buddy text NOT NULL, total integer NOT NULL,
+        results jsonb NOT NULL, played_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (day, player))`);
     })().catch((err) => {
       ready = null; // try again next time
       throw err;
@@ -96,6 +108,17 @@ export function postgresStore(pool) {
         [day, limit]
       );
       return rows.length > 0;
+    },
+    async getScores(day) {
+      const { rows } = await run('SELECT player, nickname, buddy, total, results, played_at FROM daily_scores WHERE day = $1::date', [day]);
+      return rows.map((r) => ({ id: r.player, nickname: r.nickname, buddyId: r.buddy, total: r.total, results: r.results, at: Number(new Date(r.played_at)) }));
+    },
+    async putScore(day, row) {
+      await run(
+        `INSERT INTO daily_scores (day, player, nickname, buddy, total, results) VALUES ($1::date, $2, $3, $4, $5, $6::jsonb)
+         ON CONFLICT (day, player) DO UPDATE SET nickname = EXCLUDED.nickname, buddy = EXCLUDED.buddy`,
+        [day, row.id, row.nickname, row.buddyId, row.total, JSON.stringify(row.results)]
+      );
     }
   };
 }

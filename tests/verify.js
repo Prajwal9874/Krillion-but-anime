@@ -8,6 +8,7 @@ import http from 'node:http';
 import { QUESTIONS, PACKS } from '../public/js/data/questions.js';
 import { DIVE_BUDDIES, TIERS, getTierForDepth, getOverallRank } from '../public/js/data/buddies.js';
 import { FAMOUS_BELOW } from '../public/js/engine/calibrate.js';
+import { groupAnswers, pickExamples } from '../public/js/ui/answerList.js';
 import {
   matchAnswer,
   getDailyQuestions,
@@ -19,6 +20,7 @@ import { DAILIES } from '../public/js/data/dailies.js';
 import { clockLeft, findOpenDaily, forgetUnfinished, loadUnfinished, recordDiveCompletion, saveUnfinished } from '../public/js/engine/storage.js';
 import { planDailies } from '../scripts/plan-dailies.mjs';
 import { createServer } from '../server.js';
+import { fileStore } from '../server/store.js';
 import { createReferee, parseVerdict, providersFromEnv } from '../referee.js';
 import { createAuth, createLimiter } from '../server/auth.js';
 import { CURATED_QUESTIONS } from '../rules/curatedQuestions.js';
@@ -1231,6 +1233,95 @@ await testAsync('Passwords: locked until sign-in, roles, forged cookies, and gue
 test('AI speed limit is per player, with a total cap', () => {
   const allow = createLimiter({ perPlayer: 2, total: 3 });
   assert.deepEqual([allow('a'), allow('a'), allow('a'), allow('b'), allow('c')], [true, true, false, true, false]);
+});
+
+test('Looking back: the full list shows every answer, and the examples are ones you did not give', () => {
+  for (const q of QUESTIONS) {
+    const groups = groupAnswers(q.answers);
+    assert.equal(groups.reduce((n, g) => n + g.answers.length, 0), q.answers.length, `${q.id} hides some answers`);
+    assert.ok(groups.every((g) => g.tier.range), q.id);
+    const mine = q.answers[0].canonical;
+    for (const own of [null, mine]) {
+      const picks = pickExamples(q, own);
+      assert.equal(new Set(picks.map((a) => a.canonical)).size, 3, q.id);
+      assert.ok(!own || picks.every((a) => a.canonical !== own), `${q.id} suggests your own answer`);
+      assert.ok(picks[0].depth <= picks[1].depth && picks[1].depth <= picks[2].depth, q.id);
+      const others = q.answers.filter((a) => a.canonical !== own);
+      assert.equal(picks[2].depth, Math.max(...others.map((a) => a.depth)), `${q.id} leaves out the best answer`);
+    }
+  }
+});
+
+await testAsync('Leaderboard: the server does the scoring, answers stay hidden until you finish, and only the first run counts', async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const questions = getDailyQuestions(day);
+  const run = (at) => questions.map((q) => ({ questionId: q.id, answer: q.answers[Math.min(at, q.answers.length - 1)].canonical, depth: 1000 }));
+  const expected = (at) => questions.reduce((sum, q) => sum + matchAnswer(q, q.answers[Math.min(at, q.answers.length - 1)].canonical).depth, 0);
+  const judged = [];
+  const referee = {
+    providers: [], cached: () => null,
+    judge: async (q, input) => (judged.push(input), input === 'offline' ? null : { matched: input === 'odd one', canonical: 'Odd One', depth: 440 })
+  };
+  const server = createServer({ referee });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const post = async (body) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/board`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ day, ...body }) });
+    return { status: res.status, ...(await res.json()) };
+  };
+  const [ann, bob, cat, dan] = ['a', 'b', 'c', 'd'].map((c) => c.repeat(32));
+  try {
+    assert.deepEqual((await post({ key: ann, nickname: 'Ann' })).rows, []);
+    const first = await post({ key: ann, nickname: 'Ann', buddyId: 'shinobi-squid', answers: run(0), total: 7000 });
+    assert.equal(first.rows[0].total, expected(0), 'a claimed score is ignored');
+    assert.ok(first.finished && first.rows[0].you && first.rows[0].results.length === 7);
+
+    const peek = await post({ key: bob, nickname: 'Bob' });
+    assert.equal(peek.finished, false);
+    assert.deepEqual([peek.rows[0].total, peek.rows[0].results, peek.rows[0].you], [expected(0), null, false], 'totals show, answers do not');
+    assert.ok(!JSON.stringify(peek).includes(ann) && !('id' in peek.rows[0]), 'nobody learns another player\'s key or id');
+
+    const second = await post({ key: bob, nickname: 'Bob', answers: run(8) });
+    assert.deepEqual(second.rows.map((r) => [r.nickname, r.rank]), [['Bob', 1], ['Ann', 2]]);
+    const again = await post({ key: ann, nickname: 'Annie', answers: run(20) });
+    assert.deepEqual(again.rows.map((r) => [r.nickname, r.total]), [['Bob', expected(8)], ['Annie', expected(0)]], 'a rename shows, a second run does not');
+
+    const odd = run(0);
+    odd[2].answer = 'odd one';
+    odd[3].answer = '';
+    const cats = await post({ key: cat, nickname: 'Cat', answers: odd });
+    const row = cats.rows.find((r) => r.you);
+    assert.deepEqual([row.results[2], row.results[3]], [{ canonical: 'Odd One', depth: 440 }, { canonical: null, depth: 0 }]);
+    assert.deepEqual(judged, ['odd one'], 'only answers that are not on the list go to the referee');
+
+    odd[2].answer = 'offline';
+    assert.equal((await post({ key: dan, nickname: 'Dan', answers: odd })).status, 503, 'an unchecked answer waits instead of scoring 0');
+    assert.equal((await post({ key: dan, nickname: 'Dan', answers: run(0).reverse() })).status, 400);
+    assert.equal((await post({ key: 'short', nickname: 'Dan' })).status, 400);
+    for (const wrong of ['2020-01-01', '2099-01-01', 'today', null]) assert.equal((await post({ key: dan, day: wrong })).status, 400, String(wrong));
+    assert.equal((await post({ key: dan })).rows.length, 3, 'nothing refused was saved');
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  }
+
+  const down = createServer({ store: { getScores: async () => { throw new Error('db down'); } } });
+  await new Promise((resolve) => down.listen(0, '127.0.0.1', resolve));
+  try {
+    const res = await fetch(`http://127.0.0.1:${down.address().port}/api/board`, { method: 'POST', body: JSON.stringify({ day, key: ann }) });
+    assert.equal(res.status, 503);
+    assert.ok(!(await res.text()).includes('db down'));
+  } finally {
+    down.closeAllConnections?.();
+    await new Promise((r) => down.close(r));
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anikrillion-board-'));
+  const file = path.join(dir, 's.json');
+  fs.writeFileSync(file, JSON.stringify({ verdicts: { k: { valid: true } }, usage: { date: '', count: 0 } }));
+  await fileStore(file).putScore(day, { id: 'x', nickname: 'X', buddyId: 'b', total: 5, results: [], at: 1 });
+  assert.equal((await fileStore(file).getScores(day))[0].total, 5, 'an older save file still works');
+  assert.ok(await fileStore(file).get('k'), 'rulings are kept');
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 console.log(`\nAll ${passed} tests passed! 🌊\n`);
