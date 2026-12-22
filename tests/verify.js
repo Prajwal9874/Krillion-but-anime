@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import http from 'node:http';
 
 import { QUESTIONS, PACKS } from '../public/js/data/questions.js';
@@ -14,6 +15,9 @@ import {
   encodeChallenge,
   decodeChallenge
 } from '../public/js/engine/matcher.js';
+import { DAILIES } from '../public/js/data/dailies.js';
+import { clockLeft, findOpenDaily, forgetUnfinished, loadUnfinished, recordDiveCompletion, saveUnfinished } from '../public/js/engine/storage.js';
+import { planDailies } from '../scripts/plan-dailies.mjs';
 import { createServer } from '../server.js';
 import { createReferee, parseVerdict, providersFromEnv } from '../referee.js';
 import { createAuth, createLimiter } from '../server/auth.js';
@@ -36,7 +40,7 @@ async function testAsync(name, fn) {
   console.log(`  ✓ ${name}`);
 }
 
-console.log('\nRunning Anikrillion verification suite...\n');
+console.log('\nRunning Anillion verification suite...\n');
 
 test('Question bank integrity & pack coverage', () => {
   assert.ok(QUESTIONS.length >= 40, `Expected >= 40 questions, got ${QUESTIONS.length}`);
@@ -261,6 +265,69 @@ test('Daily dive deterministic seeding & Challenge link round-trip', () => {
   assert.deepEqual(decoded, payload);
 });
 
+test('Dailies: planned ahead, no repeats within 60 days, and safe from question bank changes', () => {
+  const dateOf = (i) => new Date(Date.parse(DAILIES.start) + i * 86400000).toISOString().slice(0, 10);
+  const ids = new Set(QUESTIONS.map((q) => q.id));
+  DAILIES.days.forEach((day, i) => {
+    assert.equal(new Set(day).size, 7, dateOf(i));
+    assert.ok(day.every((id) => ids.has(id)), `${dateOf(i)} has a question that is gone; run npm run build:questions`);
+    if (i < 15 || dateOf(i) < '2026-12-23') return; // the first days were picked before there was a plan
+    const recent = new Set(DAILIES.days.slice(Math.max(0, i - 60), i).flat());
+    assert.ok(!day.some((id) => recent.has(id)), `${dateOf(i)} repeats a recent question`);
+  });
+  assert.deepEqual(getDailyQuestions(dateOf(20)).map((q) => q.id), DAILIES.days[20]);
+  assert.equal(getDailyQuestions('2040-01-01').length, 7, 'days after the plan still work');
+
+  const today = dateOf(20);
+  const same = planDailies(DAILIES, QUESTIONS, today);
+  assert.deepEqual(same.days.slice(0, 35), DAILIES.days.slice(0, 35));
+  // Take away one question from a past day and add a new one
+  const gone = DAILIES.days[10][3];
+  const bank = [...QUESTIONS.filter((q) => q.id !== gone), { ...QUESTIONS[0], id: 'brand-new' }];
+  const next = planDailies(DAILIES, bank, today);
+  const changed = next.days.slice(0, 35).flatMap((day, i) => day.filter((id, n) => id !== DAILIES.days[i][n]).map(() => i));
+  assert.equal(changed.length, DAILIES.days.slice(0, 35).flat().filter((id) => id === gone).length, 'only the missing question is swapped');
+  assert.ok(changed.includes(10) && !next.days.flat().includes(gone) && next.swapped === changed.length);
+  assert.equal(next.days.length, 20 + 365 + 1);
+});
+
+test('An unfinished daily is remembered, its clock keeps running, and finishing clears it', () => {
+  const mem = new Map();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) } });
+  try {
+    const clock = { remMs: 20000, at: 1000, tries: [] };
+    assert.deepEqual([clockLeft(clock, 1000), clockLeft(clock, 6000), clockLeft(clock, 99000), clockLeft(clock, 0), clockLeft(null)], [20000, 15000, 0, 20000, 0]);
+    assert.equal(loadUnfinished('2026-12-22'), null);
+    saveUnfinished('2026-12-22', { ids: ['a', 'b'], results: [{ depth: 300 }], clock });
+    saveUnfinished('2026-12-20', { ids: ['c'], results: [], clock: null });
+    assert.equal(loadUnfinished('2026-12-22').results[0].depth, 300);
+    assert.deepEqual([findOpenDaily(6000), findOpenDaily(99000)], ['2026-12-22', null]);
+    recordDiveCompletion({ mode: 'daily', dateStr: '2026-12-22', results: [{ depth: 300 }], totalDepth: 300 });
+    assert.equal(loadUnfinished('2026-12-22'), null);
+    forgetUnfinished('2026-12-20');
+    assert.equal(loadUnfinished('2026-12-20'), null);
+    mem.set('anikrillion_unfinished_v1', '[broken');
+    assert.equal(findOpenDaily(), null);
+  } finally {
+    if (before) Object.defineProperty(globalThis, 'localStorage', before);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('Challenge links: anything a stranger could slip in is cleaned or refused', () => {
+  const bad = '<img src=x onerror=alert(1)>';
+  const c = decodeChallenge(encodeChallenge({
+    challenger: { a: bad }, seed: 's', pack: '__proto__', count: 1e9, timerSeconds: bad, totalDepth: bad,
+    q: [bad, 5, {}], results: [{ canonical: 7, depth: bad }, null], extra: bad
+  }));
+  assert.deepEqual(c, {
+    challenger: 'Diver', seed: 's', q: [bad], pack: 'all', count: 10, timerSeconds: 30, totalDepth: 0,
+    results: [{ canonical: '—', depth: 0 }, { canonical: '—', depth: 0 }]
+  });
+  for (const junk of [null, 5, {}, { seed: 's' }, { seed: { a: 1 }, results: [] }]) assert.equal(decodeChallenge(encodeChallenge(junk)), null);
+});
+
 test('A season number scores the same as the show, and series count in every year they aired', () => {
   const q = QUESTIONS.find((x) => x.id === 'g-year-2016');
   const plain = matchAnswer(q, 'haikyuu');
@@ -296,7 +363,7 @@ test('Tiers, ranks, and buddies definitions', () => {
   assert.equal(getTierForDepth(0).id, 'miss');
   assert.deepEqual(TIER_DEPTHS.map((d) => getTierForDepth(d).id), ['plankton', 'too-clever', 'schooler', 'rare', 'deep-cut', 'krillion']);
   assert.deepEqual(TIER_DEPTHS.map((d) => getTierForDepth(d).max), TIER_DEPTHS, 'the help screen shows the real scores');
-  assert.equal(getOverallRank(6200, 7).title, 'Abyssal Otaku Legend');
+  assert.equal(getOverallRank(6200, 7).title, 'Hashira Legend');
   assert.ok(DIVE_BUDDIES.length >= 8);
 });
 
@@ -703,7 +770,7 @@ await testAsync('Live multiplayer HTTP + SSE server end-to-end flow', async () =
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.ok(html.includes('ANIKRILLION'));
+    assert.ok(html.includes('ANILLION'));
 
     // 2. Host creates a room
     const createRes = await fetch(`${baseUrl}/api/rooms`, {
@@ -811,6 +878,65 @@ await testAsync('Live multiplayer HTTP + SSE server end-to-end flow', async () =
   } finally {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+await testAsync('Rooms: a refresh keeps your seat, and a host who leaves is replaced', async () => {
+  const server = createServer({ hostGraceMs: 150 });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}/api/rooms`;
+  const post = async (url, body) => {
+    const res = await fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, ...(await res.json()) };
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const host = await post('', { nickname: 'Host' });
+    const url = `/${host.code}`;
+    const guest = await post(`${url}/join`, { nickname: 'Guest' });
+    let room;
+    const open = (id, onState = () => {}) =>
+      new Promise((resolve) => {
+        const req = http.get(`${base}${url}/stream?playerId=${id}`, (res) => {
+          res.setEncoding('utf8');
+          res.on('error', () => {});
+          res.on('data', (chunk) => {
+            for (const line of chunk.split('\n')) if (line.startsWith('data: ')) onState(JSON.parse(line.slice(6)));
+            resolve(req);
+          });
+        });
+        req.on('error', () => {});
+      });
+    let hostTab = await open(host.playerId);
+    await open(guest.playerId, (s) => (room = s));
+    await post(`${url}/start`, { playerId: host.playerId });
+    for (const id of [host.playerId, guest.playerId]) await post(`${url}/answer`, { playerId: id, answer: '' });
+
+    // A quick refresh: same seat, still host
+    hostTab.destroy();
+    await wait(40);
+    const again = await post(`${url}/join`, { playerId: host.playerId, resume: true });
+    assert.deepEqual([again.status, again.playerId, again.room.phase, again.room.players.length], [200, host.playerId, 'reveal', 2]);
+    hostTab = await open(host.playerId);
+    await wait(250);
+    assert.equal(room.hostId, host.playerId, 'a refresh does not cost you the room');
+
+    // Gone for good: the guest takes over and the game goes on
+    hostTab.destroy();
+    await wait(300);
+    assert.equal(room.hostId, guest.playerId);
+    assert.equal((await post(`${url}/next`, { playerId: guest.playerId })).status, 200);
+
+    // The old host opens the invite again: old seat, no longer host
+    const back = await post(`${url}/join`, { nickname: 'Host', playerId: host.playerId });
+    assert.deepEqual([back.status, back.playerId, back.room.hostId], [200, host.playerId, guest.playerId]);
+    // Someone who is here keeps their seat to themselves, and strangers still cannot enter mid-game
+    assert.equal((await post(`${url}/join`, { nickname: 'x', playerId: guest.playerId })).status, 409);
+    assert.equal((await post(`${url}/join`, { nickname: 'x' })).status, 409);
+    assert.equal((await post(`${url}/join`, { playerId: 'nobody', resume: true })).status, 404);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
   }
 });
 
@@ -952,6 +1078,39 @@ await testAsync('Referee accepts, scores by popularity, and remembers rulings on
   assert.deepEqual(calls, ['main'], 'same answer is only asked once');
   const reopened = createReferee({ entities: refEntities, providers: twoModels, filePath, fetchImpl: fakeAi(new Error('must not be called')) });
   assert.equal(reopened.cached(refQ, 'ICHIGO').depth, v.depth);
+});
+
+await testAsync('Referee accepts a clear part of a title without the AI, and leaves unclear ones alone', async () => {
+  const facts = JSON.parse(zlib.gunzipSync(fs.readFileSync(new URL('../server/anilist-facts.json.gz', import.meta.url))));
+  const pool = (type, names) => names.map((canonical, i) => ({ canonical, aliases: [], depth: 300, pct: 1, pop: 10 - i }));
+  const shows = {
+    id: 'part-q', prompt: 'Name an anime people like', hint: '', entityType: 'anime',
+    answers: pool('anime', ['Tokyo Revengers', 'Tune In to the Midnight Heart', 'Alya Sometimes Hides Her Feelings in Russian', "Kuroko's Basketball", 'My Hero Academia',
+      'The 100 Girlfriends Who Really, Really, Really, Really, REALLY Love You', 'Demon Slayer: Kimetsu no Yaiba', 'Rascal Does Not Dream of Bunny Girl Senpai', 'Re:ZERO -Starting Life in Another World-'])
+  };
+  const chefs = { id: 'chef-q', prompt: 'Name an anime chef', hint: '', entityType: 'character', answers: pool('character', ['Erina Nakiri (Food Wars)', 'Sanji (One Piece)']) };
+  const calls = [];
+  const ref = createReferee({ entities: facts, providers: twoModels, fetchImpl: fakeAi('{"valid": false, "reason": "No."}', calls) });
+  for (const [typed, want] of [
+    ['revengers', 'Tokyo Revengers'], ['tune into midnight heart', 'Tune In to the Midnight Heart'], ['mayonaka no heart', 'Tune In to the Midnight Heart'],
+    ['alya hides her feelings in russian', 'Alya Sometimes Hides Her Feelings in Russian'], ['kurokou', "Kuroko's Basketball"],
+    ['100 girlfrioends who love you', 'The 100 Girlfriends Who Really, Really, Really, Really, REALLY Love You']
+  ]) assert.equal((await ref.judge(shows, typed))?.canonical, want, typed);
+  assert.equal((await ref.judge(chefs, 'Erina Nakiri from Food Wars')).canonical, 'Erina Nakiri (Food Wars)');
+  assert.equal(calls.length, 0, 'none of these need the AI');
+
+  // Shared words, describing words, other shows, and the right name from the wrong show
+  for (const typed of ['academia', 'demon', 'basketball', 'dream', 'another', 'Homer Simpson']) assert.equal((await ref.judge(shows, typed)).matched, false, typed);
+  assert.equal((await ref.judge(chefs, 'Erina Nakiri from Naruto')).matched, false);
+  assert.equal(calls.length, 7, 'the AI decides those');
+  const letter = { ...shows, id: 'letter-q', prompt: 'Name an anime starting with the letter T' };
+  assert.equal((await ref.judge(letter, 'revengers')).matched, false, 'title puzzles need the title');
+
+  // An old AI "no" gives way to the list, but a person's "no" stays
+  const old = (model) => ({ 'part-q|revengers': { valid: false, canonical: 'x', reason: 'No.', model } });
+  const store = (model) => ({ all: () => old(model), load: async () => old(model), get: async () => null, put: async () => {}, take: async () => true });
+  assert.equal(createReferee({ entities: facts, store: store('main') }).cached(shows, 'revengers').matched, true);
+  assert.equal(createReferee({ entities: facts, store: store('human') }).cached(shows, 'revengers').matched, false);
 });
 
 await testAsync('Referee uses the backup on errors only, never to shop for a yes', async () => {

@@ -70,6 +70,92 @@ export function markSeen(id) {
   }
 }
 
+const UNFINISHED_KEY = 'anikrillion_unfinished_v1';
+
+/**
+ * Daily dives that were started but not finished, by date: { ids, results, clock }.
+ * `clock` is { remMs, at, tries } while a question is open: the time left at the moment `at`. It keeps running
+ * while you are away, so closing the page never buys time.
+ */
+function loadAllUnfinished() {
+  try {
+    const all = JSON.parse(localStorage.getItem(UNFINISHED_KEY));
+    return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeUnfinished(all) {
+  try {
+    const recent = Object.keys(all).sort().slice(-20); // the archive only goes back 14 days
+    localStorage.setItem(UNFINISHED_KEY, JSON.stringify(Object.fromEntries(recent.map((d) => [d, all[d]]))));
+  } catch {
+    // Storage may be blocked; the game still works, but a refresh starts over
+  }
+}
+
+export function loadUnfinished(dateStr) {
+  const p = loadAllUnfinished()[dateStr];
+  return Array.isArray(p?.ids) && Array.isArray(p.results) ? p : null;
+}
+
+export function saveUnfinished(dateStr, progress) {
+  writeUnfinished({ ...loadAllUnfinished(), [dateStr]: progress });
+}
+
+export function forgetUnfinished(dateStr) {
+  const all = loadAllUnfinished();
+  delete all[dateStr];
+  writeUnfinished(all);
+}
+
+/** Time left on an open question, counting the time away. */
+export function clockLeft(clock, now = Date.now()) {
+  if (!clock || !Number.isFinite(clock.remMs) || !Number.isFinite(clock.at)) return 0;
+  return Math.max(0, clock.remMs - Math.max(0, now - clock.at));
+}
+
+/** The date of a daily whose question is still open right now, as after a refresh. */
+export function findOpenDaily(now = Date.now()) {
+  const all = loadAllUnfinished();
+  return Object.keys(all).find((d) => loadUnfinished(d) && clockLeft(all[d].clock, now) > 0) || null;
+}
+
+const ROOM_KEY = 'anikrillion_room_v1';
+
+/**
+ * The room this player is in: { code, playerId, recorded }. This tab's copy survives a refresh. The browser's copy
+ * lets you back in after closing the tab, and is kept apart so two tabs can still be two players.
+ */
+export function loadRoom(fromThisTab = true) {
+  try {
+    const room = JSON.parse((fromThisTab ? sessionStorage : localStorage).getItem(ROOM_KEY));
+    return typeof room?.code === 'string' && typeof room.playerId === 'string' ? room : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveRoom(room) {
+  try {
+    for (const store of [sessionStorage, localStorage]) store.setItem(ROOM_KEY, JSON.stringify(room));
+  } catch {
+    // Storage may be blocked; the game still works, but a refresh leaves the room
+  }
+}
+
+export function forgetRoom() {
+  try {
+    const mine = loadRoom();
+    sessionStorage.removeItem(ROOM_KEY);
+    // Another tab may be in a room of its own
+    if (loadRoom(false)?.playerId === mine?.playerId) localStorage.removeItem(ROOM_KEY);
+  } catch {
+    // Nothing was saved
+  }
+}
+
 function getYesterdayStr(dateStr) {
   const dt = new Date(`${dateStr}T00:00:00`);
   dt.setDate(dt.getDate() - 1);
@@ -119,6 +205,8 @@ export function recordDiveCompletion({
       save.lastDailyDate = today;
     }
   }
+
+  if (mode === 'daily' && dateStr) forgetUnfinished(dateStr);
 
   const unlock = (id) => {
     if (!save.unlockedBuddies.includes(id)) {

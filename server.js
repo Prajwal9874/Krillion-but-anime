@@ -37,6 +37,7 @@ const ANIME_CODES = [
 let referee = null;
 let auth = createAuth();
 let judgeAllowed = createLimiter();
+let hostGraceMs = 10000; // how long a host may be gone (a refresh, a phone call) before someone else takes over
 
 const QUESTION_IDS = new Set(QUESTIONS.map((q) => q.id));
 const JOIN_LIMIT = 512 * 1024; // joining sends the list of questions you've already been asked
@@ -180,6 +181,29 @@ function broadcastRoom(room) {
       }
     }
   }
+}
+
+/** Gives the room to someone who is here. With nobody here, the host stays the same. */
+function passHost(room) {
+  const next = [...room.players.values()].find((p) => p.id !== room.hostId && p.clients.size > 0);
+  if (next) room.hostId = next.id;
+  return Boolean(next);
+}
+
+/** If the host is gone and does not come back in time, someone else becomes host so the game can go on. */
+function watchHost(room) {
+  const hostIsHere = () => room.players.get(room.hostId)?.clients.size > 0;
+  if (hostIsHere()) {
+    clearTimeout(room.hostTimer);
+    room.hostTimer = null;
+    return;
+  }
+  if (room.hostTimer) return;
+  room.hostTimer = setTimeout(() => {
+    room.hostTimer = null;
+    if (rooms.get(room.code) === room && !hostIsHere() && passHost(room)) broadcastRoom(room);
+  }, hostGraceMs);
+  room.hostTimer.unref?.();
 }
 
 function clearRoundTimer(room) {
@@ -371,6 +395,7 @@ export function createServer(options = {}) {
   referee = options.referee || null;
   auth = options.auth || createAuth();
   judgeAllowed = options.limiter || createLimiter();
+  hostGraceMs = options.hostGraceMs ?? 10000;
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
@@ -481,6 +506,7 @@ export function createServer(options = {}) {
 
         player.clients.add(res);
         room.lastActiveAt = Date.now();
+        watchHost(room);
         broadcastRoom(room);
 
         const ping = setInterval(() => {
@@ -494,6 +520,7 @@ export function createServer(options = {}) {
         req.on('close', () => {
           clearInterval(ping);
           player.clients.delete(res);
+          watchHost(room);
           broadcastRoom(room);
         });
         return;
@@ -502,11 +529,17 @@ export function createServer(options = {}) {
       if (action === 'join' && req.method === 'POST') {
         try {
           const body = await readJsonBody(req, JOIN_LIMIT);
+          // Coming back after a refresh (resume) or a closed tab: same seat, same score, at any point in the game
+          const back = room.players.get(body.playerId);
+          if (back && (body.resume || back.clients.size === 0)) {
+            return sendJson(res, 200, { code, playerId: back.id, room: buildPublicRoomState(room, back.id) });
+          }
+          if (body.resume) return sendJson(res, 404, { error: 'You are no longer in that room.' });
           if (room.phase !== 'lobby') {
             return sendJson(res, 409, { error: 'Dive already in progress! Wait for the host to start a rematch.' });
           }
           if (room.players.size >= 16) {
-            return sendJson(res, 409, { error: 'This submarine is full (max 16 divers).' });
+            return sendJson(res, 409, { error: 'This room is full (max 16 players).' });
           }
           const playerId = makeId(8);
           const player = {
@@ -538,7 +571,7 @@ export function createServer(options = {}) {
               try { c.end(); } catch {}
             }
             room.players.delete(body.playerId);
-            if (room.hostId === body.playerId && room.players.size > 0) {
+            if (room.hostId === body.playerId && room.players.size > 0 && !passHost(room)) {
               room.hostId = room.players.keys().next().value;
             }
             if (room.players.size === 0) {
@@ -800,6 +833,6 @@ if (isMain) {
 
   server.listen(PORT, () => {
     console.log(`  Referee: ${referee.providers.map((p) => p.model).join(', ') || 'off (no API key found)'}`);
-    console.log(`\n  🌊 Anikrillion server diving at http://localhost:${PORT}\n`);
+    console.log(`\n  🏯 Anillion server running at http://localhost:${PORT}\n`);
   });
 }
