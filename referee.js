@@ -3,6 +3,7 @@
  * The AI only decides yes/no and gives a reason. Depth is always worked out here.
  */
 import { fileStore, withTimeout } from './server/store.js';
+import { createTitleFinder } from './server/titles.js';
 import { matchAnswer, normalizeText, damerauLevenshtein } from './public/js/engine/matcher.js';
 import { getTierForDepth } from './public/js/data/buddies.js';
 import { TOO_CLEVER_DEPTH, explainScore, hasFame, rankShare, scoreDepth as tierDepth, depthForRarity } from './public/js/engine/calibrate.js';
@@ -113,6 +114,7 @@ export function createReferee({
   for (const c of entities?.characters || []) {
     index('character', c, [c.name, ...(c.alternatives || []), ...(c.aliases || []), ...c.name.split(' ').filter((w) => w.length > 2)]);
   }
+  const finder = createTitleFinder(entities);
   const popOf = (key) => (key.startsWith('anime') ? animePop(byId.get(key)) : charPop(byId.get(key)));
 
   function findCandidates(input, entityType) {
@@ -126,6 +128,12 @@ export function createReferee({
         if (Math.abs(name.length - want.length) > maxEdits || name[0] !== want[0]) continue;
         if (damerauLevenshtein(want, name) <= maxEdits) for (const k of keys) found.add(k);
       }
+    }
+    if (entityType === 'character') {
+      const who = finder.characterFrom(input);
+      if (who) found.add(`character:${who.id}`);
+    } else {
+      for (const ids of finder.find(input).values()) for (const id of ids) found.add(`anime:${id}`);
     }
     return [...found]
       .filter((k) => entityType !== 'character' || k.startsWith('character'))
@@ -163,6 +171,57 @@ export function createReferee({
       return { depth, pct: 0, why: explainScore(question, pop, false) };
     }
     return { depth: Math.min(UNKNOWN_DEPTH_CAP, sorted[sorted.length >> 1] || UNKNOWN_DEPTH_CAP), pct: 0, why: `Not in our data, so ${UNKNOWN_DEPTH_CAP}m at most.` };
+  }
+
+  /**
+   * An answer on the question's own list, typed in a way the plain matcher misses: part of a title, or a character
+   * with their show. Needs no AI. Returns null unless exactly one show or character fits.
+   */
+  function onTheList(question, input) {
+    let answer = null;
+    if (question.entityType === 'character') {
+      const who = finder.characterFrom(input);
+      if (!who) return null;
+      answer = question.answers.find((a) => a.entityId === who.id);
+      if (!answer) {
+        // Hand-made lists have no ids, so the show in brackets must agree
+        const hit = matchAnswer(question, who.name);
+        const show = hit.matchType === 'exact' && !hit.answer.entityId && hit.answer.canonical.match(/\((.+)\)/)?.[1];
+        if (show && finder.onlyShow(show) !== null && finder.onlyShow(show) === finder.onlyShow(who.primaryAnimeTitle)) answer = hit.answer;
+      }
+    } else if (question.entityType === 'anime') {
+      // Where the title itself is the puzzle, part of a title is not enough
+      if (question.titleRule || /starting with|title/i.test(question.prompt)) return null;
+      const shows = finder.find(input, `${question.prompt} ${question.hint || ''}`);
+      if (shows.size !== 1) return null;
+      const hits = [...shows.values()][0]
+        .flatMap((id) => [byId.get(`anime:${id}`).canonical, byId.get(`anime:${id}`).titleRomaji])
+        .map((title) => title && matchAnswer(question, title))
+        .filter((m) => m && m.matchType === 'exact')
+        .map((m) => m.answer);
+      // If the show is listed more than once, take the lower score
+      answer = hits.sort((a, b) => a.depth - b.depth)[0];
+    }
+    if (!answer) return null;
+    const m = matchAnswer(question, answer.canonical);
+    if (m.answer !== answer) return null;
+    return {
+      valid: true,
+      matched: true,
+      canonical: answer.canonical,
+      depth: answer.depth,
+      pct: answer.pct,
+      why: m.why,
+      tier: getTierForDepth(answer.depth),
+      reason: `Counted as ${answer.canonical}.`
+    };
+  }
+
+  /** A person's ruling comes first, then the list, then what the AI said before (it may have been wrong). */
+  function alreadyKnown(question, input) {
+    const saved = rulings[keyFor(question, input)];
+    if (saved?.model === 'human') return publicVerdict(question, saved);
+    return onTheList(question, input) || (saved ? publicVerdict(question, saved) : null);
   }
 
   const keyFor = (question, input) => `${question.id}|${normalizeText(input, true)}`;
@@ -268,14 +327,14 @@ export function createReferee({
       return Object.keys(rulings).length;
     },
     cached(question, input) {
-      const v = rulings[keyFor(question, input)];
-      return v ? publicVerdict(question, v) : null;
+      return alreadyKnown(question, input);
     },
     async judge(question, input) {
       const norm = normalizeText(input, true);
       if (norm.replace(/[^a-z0-9]/g, '').length < 2 || /^(.)\1+$/.test(norm)) return null;
       const key = keyFor(question, input);
-      if (rulings[key]) return publicVerdict(question, rulings[key]);
+      const known = alreadyKnown(question, input);
+      if (known) return known;
       if (!providers.length) return null;
       if (!inFlight.has(key)) inFlight.set(key, ask(question, input, key).finally(() => inFlight.delete(key)));
       return inFlight.get(key);

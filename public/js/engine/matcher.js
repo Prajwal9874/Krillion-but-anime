@@ -1,4 +1,4 @@
-import { QUESTIONS } from '../data/questions.js';
+import { PACKS, QUESTIONS } from '../data/questions.js';
 import { getTierForDepth } from '../data/buddies.js';
 import { explainScore } from './calibrate.js';
 
@@ -460,6 +460,27 @@ export function encodeChallenge(payload) {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+const num = (v, min, max, fallback) => (Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : fallback);
+const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+
+/** Anyone can write a challenge link, so keep only the fields we know, in the shape we expect. */
+function cleanChallenge(data) {
+  const seed = str(data?.seed, 200);
+  if (!seed || !Array.isArray(data.results)) return null;
+  const count = num(data.count, 1, 10, 7);
+  return {
+    challenger: str(data.challenger, 18).trim() || 'Diver',
+    ...(typeof data.buddyId === 'string' ? { buddyId: str(data.buddyId, 40) } : {}),
+    seed,
+    ...(Array.isArray(data.q) ? { q: data.q.filter((id) => typeof id === 'string').slice(0, 10) } : {}),
+    pack: Object.hasOwn(PACKS, data.pack) ? data.pack : 'all',
+    count,
+    timerSeconds: num(data.timerSeconds, 10, 120, 30),
+    totalDepth: num(data.totalDepth, 0, count * 1000, 0),
+    results: data.results.slice(0, 10).map((r) => ({ canonical: str(r?.canonical, 120) || '—', depth: num(r?.depth, 0, 1000, 0) }))
+  };
+}
+
 export function decodeChallenge(token) {
   try {
     let b64 = token.replace(/-/g, '+').replace(/_/g, '/');
@@ -468,9 +489,7 @@ export function decodeChallenge(token) {
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const json = new TextDecoder().decode(bytes);
-    const data = JSON.parse(json);
-    if (!data || !data.seed || !Array.isArray(data.results)) return null;
-    return data;
+    return cleanChallenge(JSON.parse(json));
   } catch {
     return null;
   }

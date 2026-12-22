@@ -12,7 +12,7 @@ import {
   decodeChallenge
 } from './engine/matcher.js';
 import { sound } from './engine/audio.js';
-import { loadSave, writeSave, recordDiveCompletion, loadSeen, markSeen } from './engine/storage.js';
+import { loadSave, writeSave, recordDiveCompletion, loadSeen, markSeen, loadRoom, saveRoom, forgetRoom } from './engine/storage.js';
 import { initCastle } from './ui/castle.js';
 import { setCompanion, hideCompanion } from './ui/companion.js';
 import { spriteImg } from './ui/sprites.js';
@@ -103,6 +103,7 @@ function leaveRoomConnection() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ playerId: state.room.playerId })
     }).catch(() => {});
+    forgetRoom();
   }
   state.room = null;
 }
@@ -519,7 +520,7 @@ function countUp(el, from, to, ms = 1100) {
 }
 
 function renderTimer(seconds) {
-  return `<div class="lamp"><span id="timer-text" class="timer-text">${seconds}</span></div>`;
+  return `<div class="lamp"><span id="timer-text" class="timer-text">${escapeHtml(seconds)}</span></div>`;
 }
 
 function paintTimer(remMs, totalMs) {
@@ -998,7 +999,7 @@ function renderCatchScreen() {
                     }
                     ${
                       oppRound
-                        ? `<span class="muted-text" style="margin-left:10px; ">| ${escapeHtml(s.challengeData.challenger)}: <strong>${escapeHtml(oppRound.canonical)}</strong> (${oppRound.depth}m)</span>`
+                        ? `<span class="muted-text" style="margin-left:10px; ">| ${escapeHtml(s.challengeData.challenger)}: <strong>${escapeHtml(oppRound.canonical)}</strong> (${escapeHtml(oppRound.depth)}m)</span>`
                         : ''
                     }
                   </div>
@@ -1055,6 +1056,8 @@ async function createLiveRoom() {
 
 async function joinLiveRoom(code) {
   const save = loadSave();
+  const last = loadRoom(false); // been in this room before? then take the same seat
+  const mine = last?.code === code ? last : null;
   try {
     const res = await fetch(`/api/rooms/${encodeURIComponent(code)}/join`, {
       method: 'POST',
@@ -1062,18 +1065,37 @@ async function joinLiveRoom(code) {
       body: JSON.stringify({
         nickname: save.nickname,
         buddyId: save.selectedBuddyId,
-        seen: loadSeen()
+        seen: loadSeen(),
+        playerId: mine?.playerId
       })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Could not join room');
-    connectToRoom(data.code, data.playerId, data.room);
+    connectToRoom(data.code, data.playerId, data.room, false, data.playerId === mine?.playerId && mine.recorded);
   } catch (err) {
     showToast(err.message);
   }
 }
 
-function connectToRoom(code, playerId, initialRoomState, rejoin = false) {
+/** After a refresh, go straight back to the room this tab was in. */
+async function resumeRoom() {
+  const mine = loadRoom();
+  if (!mine || !state.liveServerAvailable) return false;
+  const res = await fetch(`/api/rooms/${encodeURIComponent(mine.code)}/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId: mine.playerId, resume: true })
+  }).catch(() => null);
+  if (!res?.ok) {
+    if (res?.status === 404) forgetRoom();
+    return false;
+  }
+  const data = await res.json();
+  connectToRoom(data.code, data.playerId, data.room, false, mine.recorded);
+  return true;
+}
+
+function connectToRoom(code, playerId, initialRoomState, rejoin = false, recorded = false) {
   clearTimers();
   const finishedBefore = state.room?.recordedFinished;
   if (rejoin) state.room?.eventSource?.close();
@@ -1085,8 +1107,9 @@ function connectToRoom(code, playerId, initialRoomState, rejoin = false) {
     playerId,
     data: initialRoomState,
     eventSource: es,
-    recordedFinished: rejoin && Boolean(finishedBefore)
+    recordedFinished: Boolean(rejoin ? finishedBefore : recorded)
   };
+  saveRoom({ code, playerId, recorded: state.room.recordedFinished });
   state.view = 'room';
   if (!rejoin) hideCompanion();
 
@@ -1095,8 +1118,15 @@ function connectToRoom(code, playerId, initialRoomState, rejoin = false) {
       const nextRoom = JSON.parse(ev.data);
       const prevPhase = state.room?.data?.phase;
       const prevRound = state.room?.data?.roundIndex;
+      const wasHost = state.room?.data?.hostId === playerId;
       let justRevealed = null;
       state.room.data = nextRoom;
+      if (!wasHost && nextRoom.hostId === playerId) showToast("The host left, so you're the host now.");
+      // A rematch is a new game to record
+      if (nextRoom.phase !== 'finished' && state.room.recordedFinished) {
+        state.room.recordedFinished = false;
+        saveRoom({ code, playerId, recorded: false });
+      }
 
       if (nextRoom.phase === 'reveal' && prevPhase !== 'reveal') {
         const mySub = nextRoom.reveal?.submissions?.find((x) => x.playerId === playerId);
@@ -1106,6 +1136,7 @@ function connectToRoom(code, playerId, initialRoomState, rejoin = false) {
 
       if (nextRoom.phase === 'finished' && !state.room.recordedFinished) {
         state.room.recordedFinished = true;
+        saveRoom({ code, playerId, recorded: true });
         const me = nextRoom.players.find((p) => p.id === playerId);
         const myResults = (nextRoom.history || []).map((h) => {
           const sub = h.submissions.find((x) => x.playerId === playerId);
@@ -1154,6 +1185,7 @@ function connectToRoom(code, playerId, initialRoomState, rejoin = false) {
       return;
     }
     state.room = null;
+    forgetRoom();
     clearTimers();
     await checkServerHealth();
     if (state.locked) return renderGate('You were signed out.');
@@ -1679,7 +1711,7 @@ async function boot() {
 }
 
 /** Opens whatever the link points at: a challenge, a room, or home. */
-function openFromLink() {
+async function openFromLink() {
   const params = new URLSearchParams(window.location.search);
   const roomParam = params.get('room');
   const challengeParam = params.get('challenge');
@@ -1693,8 +1725,12 @@ function openFromLink() {
     showToast('Invalid friend challenge link.');
   }
 
+  // An invite to another room beats the room this tab was in
+  const invited = roomParam?.trim().toUpperCase().slice(0, 6);
+  if ((!invited || invited === loadRoom()?.code) && (await resumeRoom())) return;
+
   if (roomParam) {
-    const code = roomParam.trim().toUpperCase().slice(0, 6);
+    const code = invited;
     renderHome(code);
     if (state.liveServerAvailable) {
       showToast(`Room ${code} ready — click Join Room!`);

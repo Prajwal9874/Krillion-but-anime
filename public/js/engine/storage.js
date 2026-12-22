@@ -70,6 +70,40 @@ export function markSeen(id) {
   }
 }
 
+const ROOM_KEY = 'anikrillion_room_v1';
+
+/**
+ * The room this player is in: { code, playerId, recorded }. This tab's copy survives a refresh. The browser's copy
+ * lets you back in after closing the tab, and is kept apart so two tabs can still be two players.
+ */
+export function loadRoom(fromThisTab = true) {
+  try {
+    const room = JSON.parse((fromThisTab ? sessionStorage : localStorage).getItem(ROOM_KEY));
+    return typeof room?.code === 'string' && typeof room.playerId === 'string' ? room : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveRoom(room) {
+  try {
+    for (const store of [sessionStorage, localStorage]) store.setItem(ROOM_KEY, JSON.stringify(room));
+  } catch {
+    // Storage may be blocked; the game still works, but a refresh leaves the room
+  }
+}
+
+export function forgetRoom() {
+  try {
+    const mine = loadRoom();
+    sessionStorage.removeItem(ROOM_KEY);
+    // Another tab may be in a room of its own
+    if (loadRoom(false)?.playerId === mine?.playerId) localStorage.removeItem(ROOM_KEY);
+  } catch {
+    // Nothing was saved
+  }
+}
+
 function getYesterdayStr(dateStr) {
   const dt = new Date(`${dateStr}T00:00:00`);
   dt.setDate(dt.getDate() - 1);
