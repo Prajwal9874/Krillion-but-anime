@@ -11,7 +11,7 @@
     "fetch:casts": "node scripts/fetch-anilist.mjs --deep",
     "test:referee": "node scripts/test-referee.mjs",
     "enrich:traits": "node scripts/enrich-traits.mjs",
-    "build:questions": "node scripts/compile-questions.mjs"
+    "build:questions": "node scripts/compile-questions.mjs && node scripts/plan-dailies.mjs"
   },
   "keywords": [
     "anime",

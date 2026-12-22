@@ -15,6 +15,9 @@ import {
   encodeChallenge,
   decodeChallenge
 } from '../public/js/engine/matcher.js';
+import { DAILIES } from '../public/js/data/dailies.js';
+import { clockLeft, findOpenDaily, forgetUnfinished, loadUnfinished, recordDiveCompletion, saveUnfinished } from '../public/js/engine/storage.js';
+import { planDailies } from '../scripts/plan-dailies.mjs';
 import { createServer } from '../server.js';
 import { createReferee, parseVerdict, providersFromEnv } from '../referee.js';
 import { createAuth, createLimiter } from '../server/auth.js';
@@ -260,6 +263,56 @@ test('Daily dive deterministic seeding & Challenge link round-trip', () => {
   const token = encodeChallenge(payload);
   const decoded = decodeChallenge(token);
   assert.deepEqual(decoded, payload);
+});
+
+test('Dailies: planned ahead, no repeats within 60 days, and safe from question bank changes', () => {
+  const dateOf = (i) => new Date(Date.parse(DAILIES.start) + i * 86400000).toISOString().slice(0, 10);
+  const ids = new Set(QUESTIONS.map((q) => q.id));
+  DAILIES.days.forEach((day, i) => {
+    assert.equal(new Set(day).size, 7, dateOf(i));
+    assert.ok(day.every((id) => ids.has(id)), `${dateOf(i)} has a question that is gone; run npm run build:questions`);
+    if (i < 15 || dateOf(i) < '2026-12-23') return; // the first days were picked before there was a plan
+    const recent = new Set(DAILIES.days.slice(Math.max(0, i - 60), i).flat());
+    assert.ok(!day.some((id) => recent.has(id)), `${dateOf(i)} repeats a recent question`);
+  });
+  assert.deepEqual(getDailyQuestions(dateOf(20)).map((q) => q.id), DAILIES.days[20]);
+  assert.equal(getDailyQuestions('2040-01-01').length, 7, 'days after the plan still work');
+
+  const today = dateOf(20);
+  const same = planDailies(DAILIES, QUESTIONS, today);
+  assert.deepEqual(same.days.slice(0, 35), DAILIES.days.slice(0, 35));
+  // Take away one question from a past day and add a new one
+  const gone = DAILIES.days[10][3];
+  const bank = [...QUESTIONS.filter((q) => q.id !== gone), { ...QUESTIONS[0], id: 'brand-new' }];
+  const next = planDailies(DAILIES, bank, today);
+  const changed = next.days.slice(0, 35).flatMap((day, i) => day.filter((id, n) => id !== DAILIES.days[i][n]).map(() => i));
+  assert.equal(changed.length, DAILIES.days.slice(0, 35).flat().filter((id) => id === gone).length, 'only the missing question is swapped');
+  assert.ok(changed.includes(10) && !next.days.flat().includes(gone) && next.swapped === changed.length);
+  assert.equal(next.days.length, 20 + 365 + 1);
+});
+
+test('An unfinished daily is remembered, its clock keeps running, and finishing clears it', () => {
+  const mem = new Map();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) } });
+  try {
+    const clock = { remMs: 20000, at: 1000, tries: [] };
+    assert.deepEqual([clockLeft(clock, 1000), clockLeft(clock, 6000), clockLeft(clock, 99000), clockLeft(clock, 0), clockLeft(null)], [20000, 15000, 0, 20000, 0]);
+    assert.equal(loadUnfinished('2026-12-22'), null);
+    saveUnfinished('2026-12-22', { ids: ['a', 'b'], results: [{ depth: 300 }], clock });
+    saveUnfinished('2026-12-20', { ids: ['c'], results: [], clock: null });
+    assert.equal(loadUnfinished('2026-12-22').results[0].depth, 300);
+    assert.deepEqual([findOpenDaily(6000), findOpenDaily(99000)], ['2026-12-22', null]);
+    recordDiveCompletion({ mode: 'daily', dateStr: '2026-12-22', results: [{ depth: 300 }], totalDepth: 300 });
+    assert.equal(loadUnfinished('2026-12-22'), null);
+    forgetUnfinished('2026-12-20');
+    assert.equal(loadUnfinished('2026-12-20'), null);
+    mem.set('anikrillion_unfinished_v1', '[broken');
+    assert.equal(findOpenDaily(), null);
+  } finally {
+    if (before) Object.defineProperty(globalThis, 'localStorage', before);
+    else delete globalThis.localStorage;
+  }
 });
 
 test('Challenge links: anything a stranger could slip in is cleaned or refused', () => {

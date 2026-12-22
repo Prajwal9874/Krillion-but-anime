@@ -8,11 +8,25 @@ import {
   getDiveNumber,
   getDailyQuestions,
   getQuestionsForSeed,
+  questionsByIds,
   encodeChallenge,
   decodeChallenge
 } from './engine/matcher.js';
 import { sound } from './engine/audio.js';
-import { loadSave, writeSave, recordDiveCompletion, loadSeen, markSeen, loadRoom, saveRoom, forgetRoom } from './engine/storage.js';
+import {
+  loadSave,
+  writeSave,
+  recordDiveCompletion,
+  loadSeen,
+  markSeen,
+  loadRoom,
+  saveRoom,
+  forgetRoom,
+  loadUnfinished,
+  saveUnfinished,
+  clockLeft,
+  findOpenDaily
+} from './engine/storage.js';
 import { initCastle } from './ui/castle.js';
 import { setCompanion, hideCompanion } from './ui/companion.js';
 import { spriteImg } from './ui/sprites.js';
@@ -255,6 +269,7 @@ function renderHome(prefillRoomCode = '') {
   const diveNum = getDiveNumber(today);
   const save = loadSave();
   const dailyDone = Boolean(save.dailyRecords[today]);
+  const started = dailyDone ? null : loadUnfinished(today);
 
   const live = state.liveServerAvailable;
   mainView.innerHTML = `
@@ -267,10 +282,10 @@ function renderHome(prefillRoomCode = '') {
         ${
           dailyDone
             ? `<button id="view-daily-btn" class="begin-btn" type="button">See today's run: ${save.dailyRecords[today].totalDepth.toLocaleString()}m</button>`
-            : `<button id="play-daily-btn" class="begin-btn" type="button"><i>▼</i>Begin descent<i>▼</i></button>`
+            : `<button id="play-daily-btn" class="begin-btn" type="button"><i>▼</i>${started ? 'Continue descent' : 'Begin descent'}<i>▼</i></button>`
         }
         <div class="descend-row">
-          <span>dive #${diveNum} · ${countUnseen().toLocaleString()} new prompts left</span>
+          <span>dive #${diveNum} · ${started ? `${started.results.length} of ${started.ids.length} done · ` : ''}${countUnseen().toLocaleString()} new prompts left</span>
           <div>
             <button id="mode-archive" class="btn btn-sm" type="button">Archive</button>
             <button id="mode-packs" class="btn btn-sm" type="button">Themed packs</button>
@@ -379,7 +394,7 @@ function renderArchive() {
               <button class="log-tile ${rec ? 'done' : ''}" type="button" data-archive-date="${dt}">
                 <span class="num">#${num}</span>
                 <span class="muted-text">${dt}</span>
-                <span>${rec ? `${rec.totalDepth.toLocaleString()}m` : 'not played'}</span>
+                <span>${rec ? `${rec.totalDepth.toLocaleString()}m` : loadUnfinished(dt) ? 'not finished' : 'not played'}</span>
               </button>
             `;
           })
@@ -456,8 +471,13 @@ function startSoloDive({ mode, dateStr = null, pack = 'all', seed = null, challe
   const count = challengeData?.count || 7;
   const timerSeconds = challengeData?.timerSeconds || 30;
 
-  const questions =
-    mode === 'daily'
+  // A daily can only be played once, so pick up where it was left
+  const unfinished = mode === 'daily' ? loadUnfinished(dateStr) : null;
+  const sameQuestions = unfinished && questionsByIds(unfinished.ids);
+
+  const questions = sameQuestions
+    ? sameQuestions
+    : mode === 'daily'
       ? getDailyQuestions(dateStr, count)
       : challengeData
         ? getChallengeQuestions(challengeData, effectiveSeed, effectivePack, count)
@@ -478,7 +498,28 @@ function startSoloDive({ mode, dateStr = null, pack = 'all', seed = null, challe
     newlyUnlocked: []
   };
   state.view = 'dive';
+
+  if (sameQuestions) {
+    const s = state.solo;
+    s.results = unfinished.results.slice(0, questions.length).map((r, i) => ({ ...r, question: questions[i], tier: getTierForDepth(r.depth) }));
+    s.totalDepth = s.results.reduce((sum, r) => sum + r.depth, 0);
+    s.index = s.results.length;
+    if (s.index >= questions.length) return finishSoloDive();
+    if (unfinished.clock && clockLeft(unfinished.clock) <= 0) showToast('Your clock kept running while you were away.');
+    return renderSoloQuestion(unfinished.clock);
+  }
   renderSoloQuestion();
+}
+
+/** Remembers how far a daily is, so a refresh can't restart it. */
+function saveDailyProgress(clock = null) {
+  const s = state.solo;
+  if (s?.mode !== 'daily') return;
+  saveUnfinished(s.dateStr, {
+    ids: s.questions.map((q) => q.id),
+    results: s.results.map(({ question, tier, ...rest }) => rest),
+    clock
+  });
 }
 
 const ZONE_SHORT = ['Gate', 'Paper halls', 'Stairs', 'Upper moons', 'Muzan'];
@@ -536,12 +577,14 @@ function paintTimer(remMs, totalMs) {
   }
 }
 
-function renderSoloQuestion() {
+/** `clock` is set when coming back to a question that was already open. */
+function renderSoloQuestion(clock = null) {
   clearTimers();
   const s = state.solo;
   const q = s.questions[s.index];
   markSeen(q.id);
   const packInfo = PACKS[q.pack] || PACKS.all;
+  const remMs = clock ? Math.min(clockLeft(clock), s.timerSeconds * 1000) : s.timerSeconds * 1000;
   updateScene(s.totalDepth, s.questions.length, 'dive');
   window.scrollTo(0, 0);
 
@@ -560,7 +603,7 @@ function renderSoloQuestion() {
     <div class="answer-dock">
       <div class="dock-inner" id="dock">
         <div class="dock-row">
-          ${renderTimer(s.timerSeconds)}
+          ${renderTimer(Math.ceil(remMs / 1000))}
           <form id="answer-form">
             <input id="answer-input" class="input answer-input" autocomplete="off" spellcheck="false" autofocus
               placeholder="type one answer…" aria-label="Your answer" maxlength="80" />
@@ -579,8 +622,8 @@ function renderSoloQuestion() {
   const inputEl = document.getElementById('answer-input');
   inputEl.focus();
 
-  s.remMs = s.timerSeconds * 1000;
-  s.tries = [];
+  s.remMs = remMs;
+  s.tries = Array.isArray(clock?.tries) ? clock.tries : [];
   s.judging = false;
   startSoloTimer();
 
@@ -596,6 +639,7 @@ function startSoloTimer() {
   const s = state.solo;
   const totalMs = s.timerSeconds * 1000;
   let last = Date.now();
+  saveDailyProgress({ remMs: s.remMs, at: last, tries: s.tries });
   state.timerInterval = setInterval(() => {
     const now = Date.now();
     s.remMs = Math.max(0, s.remMs - (now - last));
@@ -722,6 +766,7 @@ function showSoloResult(entry) {
   s.currentResult = entry;
   s.results.push(entry);
   s.totalDepth += entry.depth;
+  saveDailyProgress();
 
   sound.playDepthResult(entry.depth);
   castle.react(entry.matched ? 'plunge' : 'miss');
@@ -831,23 +876,28 @@ function showSoloResult(entry) {
   setTimeout(() => nextBtn.isConnected && nextBtn.focus({ preventScroll: true }), 500);
   nextBtn.onclick = () => {
     if (isLast) {
-      const { newlyUnlocked } = recordDiveCompletion({
-        mode: s.mode,
-        dateStr: s.dateStr,
-        results: s.results,
-        totalDepth: s.totalDepth,
-        questionCount: s.questions.length,
-        isMultiplayer: Boolean(s.challengeData)
-      });
-      s.newlyUnlocked = newlyUnlocked;
-      syncHeader();
-      renderCatchScreen();
+      finishSoloDive();
     } else {
       s.index += 1;
       s.currentResult = null;
       renderSoloQuestion();
     }
   };
+}
+
+function finishSoloDive() {
+  const s = state.solo;
+  const { newlyUnlocked } = recordDiveCompletion({
+    mode: s.mode,
+    dateStr: s.dateStr,
+    results: s.results,
+    totalDepth: s.totalDepth,
+    questionCount: s.questions.length,
+    isMultiplayer: Boolean(s.challengeData)
+  });
+  s.newlyUnlocked = newlyUnlocked;
+  syncHeader();
+  renderCatchScreen();
 }
 
 // =========================================================
@@ -1728,6 +1778,10 @@ async function openFromLink() {
   // An invite to another room beats the room this tab was in
   const invited = roomParam?.trim().toUpperCase().slice(0, 6);
   if ((!invited || invited === loadRoom()?.code) && (await resumeRoom())) return;
+
+  // Refreshed in the middle of a daily question: go straight back, the clock is running
+  const openDaily = roomParam ? null : findOpenDaily();
+  if (openDaily) return startSoloDive({ mode: 'daily', dateStr: openDaily });
 
   if (roomParam) {
     const code = invited;

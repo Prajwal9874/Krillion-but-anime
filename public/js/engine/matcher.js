@@ -1,4 +1,5 @@
 import { PACKS, QUESTIONS } from '../data/questions.js';
+import { DAILIES } from '../data/dailies.js';
 import { getTierForDepth } from '../data/buddies.js';
 import { explainScore } from './calibrate.js';
 
@@ -436,8 +437,17 @@ export function getQuestionsForSeed(seedStr, pack = 'all', count = 7, questionPo
   return picked;
 }
 
+/** The questions with these ids, or null if any of them is gone. */
+export function questionsByIds(ids) {
+  const found = (Array.isArray(ids) ? ids : []).map((id) => QUESTIONS.find((q) => q.id === id));
+  return found.length && found.every(Boolean) ? found : null;
+}
+
+/** The planned questions for a day (see scripts/plan-dailies.mjs). Days outside the plan are picked by date. */
 export function getDailyQuestions(dateStr = getTodayDateStr(), count = 7) {
-  return getQuestionsForSeed(`anikrillion-daily-${dateStr}`, 'all', count);
+  const planned = DAILIES.days[Math.round((Date.parse(dateStr) - Date.parse(DAILIES.start)) / 86400000)];
+  const questions = planned?.length === count ? questionsByIds(planned) : null;
+  return questions || getQuestionsForSeed(`anikrillion-daily-${dateStr}`, 'all', count);
 }
 
 export function getSurfaceAndAbyss(question) {
