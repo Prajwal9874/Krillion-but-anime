@@ -29,7 +29,7 @@ import {
 } from './engine/storage.js';
 import { initCastle } from './ui/castle.js';
 import { setCompanion, hideCompanion } from './ui/companion.js';
-import { spriteImg } from './ui/sprites.js';
+import { spriteImg, faceImg, livingImg } from './ui/sprites.js';
 import { celebrate, cancelCelebration } from './ui/celebrate.js';
 import { setupAnswerLists } from './ui/answerList.js';
 
@@ -87,7 +87,7 @@ function syncHeader() {
   state.save = loadSave();
   const buddy = getBuddy(state.save.selectedBuddyId);
   document.getElementById('streak-val').textContent = state.save.streak;
-  document.getElementById('header-buddy').innerHTML = spriteImg(buddy.id, 24);
+  document.getElementById('header-buddy').innerHTML = faceImg(buddy.id, 28);
   castle.setDiver(buddy.id);
   document.getElementById('header-nickname').textContent = state.save.nickname;
   document.getElementById('sound-btn').textContent = state.save.muted ? 'sound off' : 'sound on';
@@ -161,9 +161,9 @@ function openHelpModal() {
       <div style="display: grid; gap: 6px;">
         ${TIERS.map(
           (t) => `
-          <div class="mini-row">
-            <span>${t.sprite ? spriteImg(t.sprite, 30) : ''} <strong style="color:${t.color}">${escapeHtml(t.name)}</strong> (${escapeHtml(t.subtitle)})</span>
-            <span class="mono">${t.max}m</span>
+          <div class="mini-row tier-row">
+            <span class="tier-name">${t.sprite ? faceImg(t.sprite, 40) : '<i class="face"></i>'}<span><strong style="color:${t.color}">${escapeHtml(t.name)}</strong><small>${escapeHtml(t.subtitle)}</small></span></span>
+            <span class="mono" style="color:${t.color}">${t.max}m</span>
           </div>`
         ).join('')}
       </div>
@@ -190,11 +190,11 @@ function openBuddiesModal() {
     <div class="compare-cols">
       <div class="mini-panel">
         <div class="mini-panel-title">Best 7-Q Dive</div>
-        <div class="mono" style="font-size:27px;color:#7dd3fc;">${save.bestDepth.toLocaleString()}m</div>
+        <div class="mono" style="font-size:27px;color:var(--cyan);">${save.bestDepth.toLocaleString()}m</div>
       </div>
       <div class="mini-panel">
         <div class="mini-panel-title">Anillion hits (1,000m)</div>
-        <div class="mono" style="font-size:27px;color:#f472b6;">${save.krillionHits}</div>
+        <div class="mono" style="font-size:27px;color:var(--pink);">${save.krillionHits}</div>
       </div>
     </div>
     ${state.isOwner || !state.liveServerAvailable ? '' : '<button id="owner-btn" class="link-btn" type="button" style="justify-self:start;text-align:left">Own this game? Sign in as owner</button>'}
@@ -206,8 +206,8 @@ function openBuddiesModal() {
           const selected = save.selectedBuddyId === b.id;
           return `
             <button type="button" class="buddy-tile ${selected ? 'selected' : ''} ${unlocked ? '' : 'locked'}"
-              data-buddy-id="${b.id}" ${unlocked ? '' : 'disabled'}>
-              ${spriteImg(b.id, 48)}
+              data-buddy-id="${b.id}" style="--c:${b.color}" aria-pressed="${selected}" ${unlocked ? '' : 'disabled'}>
+              ${spriteImg(b.id, 112)}
               <span>${escapeHtml(b.name)}</span>
               <small>${escapeHtml(unlocked ? b.title : b.unlockHint)}</small>
             </button>
@@ -249,6 +249,7 @@ function openBuddiesModal() {
       writeSave(next);
       syncHeader();
       sound.playBubble();
+      if (state.view === 'home' && document.getElementById('hero-btn')) showHero(getBuddy(id));
       openBuddiesModal();
     };
   });
@@ -272,11 +273,17 @@ function renderHome(prefillRoomCode = '') {
   const started = dailyDone ? null : loadUnfinished(today);
 
   const live = state.liveServerAvailable;
+  const hero = getBuddy(save.selectedBuddyId);
   mainView.innerHTML = `
     <section class="surface">
       <h1 class="logo" aria-label="Anillion">${[...'ANILLION'].map((c, i) => `<span aria-hidden="true" style="--i:${i}">${c}</span>`).join('')}</h1>
       <p class="logo-sub">the daily anime dive</p>
       <p class="logo-desc">7 prompts · 30 seconds each · rarer answers fall deeper</p>
+
+      <button id="hero-btn" class="hero" type="button" style="--c:${hero.color}" title="Choose your slayer">
+        <span class="hero-stage">${livingImg(hero.id)}</span>
+        <span class="hero-plate"><b>${escapeHtml(hero.name)}</b> ${escapeHtml(hero.title)}</span>
+      </button>
 
       <div class="descend">
         ${
@@ -337,6 +344,7 @@ function renderHome(prefillRoomCode = '') {
     document.getElementById('play-daily-btn').onclick = () => startSoloDive({ mode: 'daily', dateStr: today });
   }
 
+  document.getElementById('hero-btn').onclick = openBuddiesModal;
   document.getElementById('play-unlimited-btn').onclick = () =>
     startSoloDive({ mode: 'unlimited', pack: 'all', seed: `unl-${Date.now()}-${Math.random()}` });
   document.getElementById('mode-packs').onclick = () =>
@@ -362,6 +370,14 @@ function renderHome(prefillRoomCode = '') {
       joinLiveRoom(code);
     };
   }
+}
+
+/** Swaps the slayer on the home page without redrawing it, so a half-typed room code survives. */
+function showHero(b) {
+  const el = document.getElementById('hero-btn');
+  el.style.setProperty('--c', b.color);
+  el.querySelector('.hero-stage').innerHTML = livingImg(b.id);
+  el.querySelector('.hero-plate').innerHTML = `<b>${escapeHtml(b.name)}</b> ${escapeHtml(b.title)}`;
 }
 
 function countUnseen() {
@@ -964,12 +980,12 @@ function renderCatchScreen() {
           <div style="display:flex; gap:18px; align-items:center;">
             <div style="text-align:center;">
               <div class="muted-text">You</div>
-              <div class="mono" style="font-size:28px; color:#7dd3fc;">${s.totalDepth.toLocaleString()}m</div>
+              <div class="mono" style="font-size:28px; color:var(--cyan);">${s.totalDepth.toLocaleString()}m</div>
             </div>
             <div class="muted-text">vs</div>
             <div style="text-align:center;">
               <div class="muted-text">${escapeHtml(opp.challenger)}</div>
-              <div class="mono" style="font-size:28px; color:#f472b6;">${Number(opp.totalDepth).toLocaleString()}m</div>
+              <div class="mono" style="font-size:28px; color:var(--pink);">${Number(opp.totalDepth).toLocaleString()}m</div>
             </div>
           </div>
         </div>
@@ -984,7 +1000,7 @@ function renderCatchScreen() {
         <strong>New ${s.newlyUnlocked.length === 1 ? 'slayer' : 'slayers'} unlocked</strong>
         <div style="display:flex; gap:12px; flex-wrap:wrap; margin-top:8px;">
           ${s.newlyUnlocked
-            .map((b) => `<span class="badge">${spriteImg(b.id, 32)} ${escapeHtml(b.name)}</span>`)
+            .map((b) => `<span class="badge" style="text-align:center">${spriteImg(b.id, 96)}<br />${escapeHtml(b.name)}</span>`)
             .join('')}
         </div>
       </div>
@@ -997,8 +1013,9 @@ function renderCatchScreen() {
 
     <section class="card">
       <div class="catch-hero">
-        <div>
-          <div class="badge" style="color:${rank.color}; border-color:${rank.color}55;">
+        <div class="catch-slayer" style="--c:${rank.color}">${livingImg(getBuddy(state.save.selectedBuddyId).id)}</div>
+        <div class="catch-total">
+          <div class="badge" style="color:${rank.color};">
             ${escapeHtml(rank.title)}
           </div>
           <div class="catch-score"><b id="catch-total">${s.totalDepth.toLocaleString()}</b>m <span>of ${maxDepth.toLocaleString()}m</span></div>
@@ -1054,9 +1071,12 @@ function renderCatchScreen() {
                     }
                   </div>
                 </div>
-                <div style="text-align:right; flex-shrink:0;">
-                  <div class="mono" style="font-size:27px; color:${r.tier.color};">${r.depth}m</div>
-                  <div style=" color:${r.tier.color};">${escapeHtml(r.tier.name)}</div>
+                <div class="catch-earned" style="color:${r.tier.color};">
+                  <div>
+                    <div class="mono">${r.depth}m</div>
+                    <div>${escapeHtml(r.tier.name)}</div>
+                  </div>
+                  ${r.tier.sprite ? faceImg(r.tier.sprite, 48) : ''}
                 </div>
               </div>
               ${s.mode === 'daily' ? `<div class="answer-list" id="answers-${idx}" hidden></div>` : ''}
@@ -1255,7 +1275,7 @@ function updateRoomLockInStrip(roomData) {
       return `
         <div class="player-chip ${p.lockedIn ? 'locked' : ''}">
           <div class="player-left">
-            ${spriteImg(b.id, 30)}
+            ${faceImg(b.id, 38)}
             <span class="player-name">${escapeHtml(p.nickname)}</span>
           </div>
           <span style=" color:${p.lockedIn ? '#6ee7b7' : 'var(--text-muted)'};">
@@ -1320,7 +1340,7 @@ function renderRoomView() {
               return `
                 <div class="player-chip">
                   <div class="player-left">
-                    ${spriteImg(b.id, 30)}
+                    ${faceImg(b.id, 38)}
                     <span class="player-name">${escapeHtml(p.nickname)}</span>
                   </div>
                   ${p.isHost ? '<span class="badge" style="color:#fbbf24;">HOST</span>' : '<span class="muted-text">Ready</span>'}
@@ -1515,7 +1535,7 @@ function renderRoomView() {
                 <div class="player-chip" style="border-color:${t.color}55; background:${t.bg};">
                   <div class="player-left" style="gap:12px;">
                     <span class="mono muted-text">#${i + 1}</span>
-                    ${spriteImg(b.id, 30)}
+                    ${faceImg(b.id, 38)}
                     <div>
                       <strong>${escapeHtml(sub.nickname)}</strong>
                       <div style=" color:var(--text-muted);">
@@ -1588,7 +1608,7 @@ function renderRoomView() {
           <div>
             <div class="hero-eyebrow">Final podium &bull; Room ${r.code}</div>
             <h2 style="font-size:38px; margin-top:8px;">
-              ${spriteImg(getBuddy(winner?.buddyId).id, 40)} ${escapeHtml(winner?.nickname || 'Slayer')} wins at ${(winner?.totalDepth || 0).toLocaleString()}m!
+              ${spriteImg(getBuddy(winner?.buddyId).id, 96)} ${escapeHtml(winner?.nickname || 'Slayer')} wins at ${(winner?.totalDepth || 0).toLocaleString()}m!
             </h2>
           </div>
           <div class="hero-actions">
@@ -1611,13 +1631,13 @@ function renderRoomView() {
                 <div class="player-chip" style="padding:14px 18px;">
                   <div class="player-left" style="gap:12px;">
                     <span style="font-size:28px;">${medal}</span>
-                    ${spriteImg(b.id, 30)}
+                    ${faceImg(b.id, 38)}
                     <div>
                       <strong>${escapeHtml(p.nickname)}</strong>
                       <div style=" color:${rank.color};">${escapeHtml(rank.title)}</div>
                     </div>
                   </div>
-                  <div class="mono" style="font-size:30px; color:#7dd3fc;">${p.totalDepth.toLocaleString()}m</div>
+                  <div class="mono" style="font-size:30px; color:var(--cyan);">${p.totalDepth.toLocaleString()}m</div>
                 </div>
               `;
             })

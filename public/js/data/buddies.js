@@ -30,7 +30,7 @@ const buddy = (id, name, title, color, unlockHint = null) => ({
 });
 
 export const DIVE_BUDDIES = [
-  buddy('chibi-krill', 'Tanjiro', 'Demon Slayer', '#2f9c84'),
+  buddy('chibi-krill', 'Tanjiro', 'Demon Slayer', '#4cc9aa'),
   buddy('shinobi-squid', 'Shinobu', 'Insect Hashira', '#b78bff'),
   buddy('mecha-octo', 'Tengen', 'Sound Hashira', '#59c7ff'),
   buddy('senpai-shark', 'Giyu', 'Water Hashira', '#4f8fe0'),
