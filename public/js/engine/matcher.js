@@ -1,7 +1,7 @@
 import { PACKS, QUESTIONS } from '../data/questions.js';
 import { DAILIES } from '../data/dailies.js';
 import { getTierForDepth } from '../data/buddies.js';
-import { explainScore } from './calibrate.js';
+import { TOP_DEPTH, explainScore } from './calibrate.js';
 
 /**
  * Normalize text for resilient anime title / character matching.
@@ -137,6 +137,11 @@ function getCandidateStrings(answer) {
   return list;
 }
 
+function whyScore(question, ans) {
+  if (ans.set) return 'Score picked by hand.';
+  return `${ans.depth === TOP_DEPTH ? 'One of the rarest answers here! ' : ''}${explainScore(question, ans.pop)}`;
+}
+
 function makeMiss() {
   return {
     matched: false,
@@ -191,7 +196,7 @@ function matchExactInput(question, rawInput) {
           depth: ans.depth,
           pct: ans.pct,
           tier: getTierForDepth(ans.depth),
-          why: `${ans.depth === 1000 ? 'The top answer for this question! ' : ''}${ans.set ? 'Score picked by hand.' : explainScore(question, ans.pop)}`,
+          why: whyScore(question, ans),
           matchType: 'exact',
           autoCorrected: false
         };
@@ -208,7 +213,7 @@ function matchExactInput(question, rawInput) {
           depth: ans.depth,
           pct: ans.pct,
           tier: getTierForDepth(ans.depth),
-          why: `${ans.depth === 1000 ? 'The top answer for this question! ' : ''}${ans.set ? 'Score picked by hand.' : explainScore(question, ans.pop)}`,
+          why: whyScore(question, ans),
           matchType: 'exact',
           autoCorrected: false
         };
@@ -267,7 +272,7 @@ function matchExactInput(question, rawInput) {
         depth: ans.depth,
         pct: ans.pct,
         tier: getTierForDepth(ans.depth),
-        why: `${ans.depth === 1000 ? 'The top answer for this question! ' : ''}${ans.set ? 'Score picked by hand.' : explainScore(question, ans.pop)}`,
+        why: whyScore(question, ans),
         matchType: 'fuzzy',
         autoCorrected: true
       };
@@ -313,7 +318,7 @@ function matchExactInput(question, rawInput) {
           depth: ans.depth,
           pct: ans.pct,
           tier: getTierForDepth(ans.depth),
-          why: `${ans.depth === 1000 ? 'The top answer for this question! ' : ''}${ans.set ? 'Score picked by hand.' : explainScore(question, ans.pop)}`,
+          why: whyScore(question, ans),
           matchType: 'fuzzy',
           autoCorrected: true
         };
@@ -373,18 +378,27 @@ export function getDiveNumber(dateStr) {
 }
 
 // How often each kind of question comes up. Without this, the huge families would drown out the rest.
-const FAMILY_WEIGHT = { hand: 3, theme: 2, cast: 1.5, twist: 3, themeEra: 1.5, genreEra: 1, genrePair: 1, voice: 0.5, letter: 1, studio: 0.7, year: 0.5 };
+const FAMILY_WEIGHT = { hand: 3, theme: 2, cast: 1.5, twist: 3, genrePair: 1, voice: 0.5, letter: 1, studio: 0.7 };
 
-// A dive is mostly easy questions. Hard ones (old shows, voice actors, niche topics) are an occasional extra.
+// A dive is mostly simple, easy questions. See rules/difficulty.js for what counts as a twist.
+const TWIST_EVERY = 7;
 const MAX_MEDIUM = 2;
 const HARD_DIVE_CHANCE = 0.15;
+
+/**
+ * Benched questions (year limits, or too few famous answers) are never picked for a new dive. They stay in the bank
+ * because past dailies and challenge links still ask them.
+ */
+export const inPlay = (q) => !q.benched;
 
 /**
  * Picks a dive's questions. Same seed and same `seen` list give the same questions.
  * `seen` is oldest first: unseen questions come first, then the ones seen longest ago.
  */
 export function getQuestionsForSeed(seedStr, pack = 'all', count = 7, questionPool = QUESTIONS, seen = []) {
-  const pool = pack && pack !== 'all' ? questionPool.filter((q) => q.pack === pack) : questionPool.slice();
+  const wanted = pack && pack !== 'all' ? questionPool.filter((q) => q.pack === pack) : questionPool.slice();
+  const playable = wanted.filter(inPlay);
+  const pool = playable.length >= count ? playable : wanted;
   const rng = mulberry32(hashString(String(seedStr)));
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
@@ -405,35 +419,46 @@ export function getQuestionsForSeed(seedStr, pack = 'all', count = 7, questionPo
   const topics = new Set();
   const weight = { ...FAMILY_WEIGHT };
   // All questions about a single show share one slot, so nobody is stuck on shows they haven't seen
-  const topicOf = (q) => (/^franchise:/.test(q.topicGroup || '') ? 'one show' : q.topicGroup);
-  const newTopic = (q) => !q.topicGroup || !topics.has(topicOf(q));
+  const topicOf = (q) => (q.oneShow ? 'one show' : q.topicGroup);
+  const newTopic = (q) => !topicOf(q) || !topics.has(topicOf(q));
   const room = { medium: Math.min(MAX_MEDIUM, Math.ceil(count * 0.3)), hard: rng() < HARD_DIVE_CHANCE ? 1 : 0 };
+  let twists = Math.max(1, Math.round(count / TWIST_EVERY));
   const fits = (q) => !q.level || q.level === 'easy' || room[q.level] > 0;
   const notHard = (q) => q.level !== 'hard';
+  const allowed = (q) => (!q.twist || twists > 0) && !(q.oneShow && topics.has('one show'));
   const take = (list, q) => {
     list.splice(list.indexOf(q), 1);
-    if (q.topicGroup) topics.add(topicOf(q));
+    if (topicOf(q)) topics.add(topicOf(q));
     if (q.level in room) room[q.level] -= 1;
+    if (q.twist) twists -= 1;
     picked.push(q);
+    return true;
   };
   const takeFresh = (test) => {
     const open = [...fresh].filter(([, list]) => list.some(test));
     if (!open.length) return false;
     let roll = rng() * open.reduce((sum, [fam]) => sum + (weight[fam] ?? 1), 0);
     const [fam, list] = open.find(([name]) => (roll -= weight[name] ?? 1) < 0) || open[open.length - 1];
-    take(list, list.find(test));
     weight[fam] = (weight[fam] ?? 1) / 2; // variety within one dive
-    return true;
+    return take(list, list.find(test));
+  };
+  const takeOld = (test) => {
+    const q = old.find(test);
+    return Boolean(q) && take(old, q);
   };
 
-  while (picked.length < count) {
-    // Stick to the mix while it lasts, then loosen: more medium, repeat topics, and hard last
-    const steps = [(q) => fits(q) && newTopic(q), (q) => notHard(q) && newTopic(q), notHard, newTopic, () => true];
-    if (steps.some(takeFresh)) continue;
-    const q = old.find(newTopic) || old[0];
-    if (!q) break;
-    take(old, q);
-  }
+  // Stick to the mix while it lasts, then allow more medium ones. A question seen long ago beats breaking the limits.
+  const steps = [
+    () => takeFresh((q) => allowed(q) && fits(q) && newTopic(q)),
+    () => takeFresh((q) => allowed(q) && notHard(q) && newTopic(q)),
+    () => takeOld((q) => allowed(q) && newTopic(q)),
+    () => takeFresh((q) => allowed(q) && notHard(q)),
+    () => takeOld(allowed),
+    () => takeFresh(notHard),
+    () => takeFresh(() => true),
+    () => takeOld(() => true)
+  ];
+  while (picked.length < count && steps.some((step) => step()));
   return picked;
 }
 

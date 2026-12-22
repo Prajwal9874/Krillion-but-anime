@@ -1,5 +1,4 @@
 import { normalizeAlias, stripParenthetical } from '../scripts/lib/normalize.mjs';
-import { funFactor } from '../public/js/engine/calibrate.js';
 
 /**
  * Layer 3B: Declarative Dynamic Rules & Procedural Compound Templates
@@ -46,7 +45,6 @@ function toAnimeCandidate(anime, extraAliases = []) {
     canonical: anime.canonical,
     aliases: Array.from(aliases),
     pop: animePop(anime),
-    fun: funFactor(anime.favourites, anime.popularity),
     entityId: anime.id,
     entityType: 'anime'
   };
@@ -76,7 +74,6 @@ export function dedupeByFranchise(matchedAnime, allAnime = []) {
         canonical: `${root.canonical} (${stripParenthetical(best.canonical)})`,
         aliases: Array.from(new Set([...(best.aliases || []), ...(root.aliases || [])])),
         pop: animePop(best),
-        fun: funFactor(best.favourites, best.popularity),
         entityId: best.id,
         entityType: 'anime'
       };
@@ -100,7 +97,6 @@ function toCharacterCandidate(char, includeShowSuffix = true, showScopedShortAli
     canonical,
     aliases: Array.from(aliases),
     pop: charPop(char),
-    fun: funFactor(char.favourites, char.animePopularity),
     entityId: char.id,
     entityType: 'character'
   };

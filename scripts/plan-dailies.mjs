@@ -4,6 +4,8 @@
  *
  * Runs at the end of `npm run build:questions`. Past days and the next two weeks stay as they are; only a question
  * that no longer exists is swapped. Later days are planned again, so new questions get their turn.
+ * `node scripts/plan-dailies.mjs --from-tomorrow` plans everything after today again. Only use it when the new build
+ * goes online before midnight, or people get two different dailies on the same day.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,12 +21,12 @@ const FIXED_DAYS = 14; // gives you two weeks to put a new build online
 const AHEAD_DAYS = 365;
 
 /** `dailies` is { start: 'YYYY-MM-DD', days: [[7 question ids], ...] }. Returns a new one. */
-export function planDailies(dailies, questions, today) {
+export function planDailies(dailies, questions, today, fixedDays = FIXED_DAYS) {
   const start = Date.parse(dailies.start);
   const dateOf = (i) => new Date(start + i * DAY_MS).toISOString().slice(0, 10);
   const todayAt = Math.round((Date.parse(today) - start) / DAY_MS);
   const exists = new Set(questions.map((q) => q.id));
-  const days = dailies.days.slice(0, todayAt + FIXED_DAYS + 1).map((ids) => ids.slice());
+  const days = dailies.days.slice(0, todayAt + fixedDays + 1).map((ids) => ids.slice());
   const pick = (seed, count, avoid) => getQuestionsForSeed(seed, 'all', count, questions, avoid).map((q) => q.id);
 
   let swapped = 0;
@@ -60,7 +62,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const { DAILIES } = await import('../public/js/data/dailies.js');
   const { QUESTIONS } = await import('../public/js/data/questions.js');
-  const plan = planDailies(DAILIES, QUESTIONS, getTodayDateStr());
+  const plan = planDailies(DAILIES, QUESTIONS, getTodayDateStr(), process.argv.includes('--from-tomorrow') ? 0 : FIXED_DAYS);
   fs.writeFileSync(FILE, formatDailies(plan), 'utf8');
   console.log(`📅 Dailies planned for ${plan.days.length} days from ${plan.start} (${plan.swapped} removed questions swapped)`);
 }

@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { PACKS, CURATED_QUESTIONS } from '../rules/curatedQuestions.js';
 import { SEED_ANSWERS } from '../rules/seedAnswers.js';
 import { DYNAMIC_RULES, generateProceduralQuestions } from '../rules/dynamicQuestions.js';
-import { createLevels, isVoice } from '../rules/difficulty.js';
+import { createLevels, isVoice, markMix } from '../rules/difficulty.js';
+import { hydrateQuestions } from '../public/js/engine/hydrate.js';
 import { generateQuestions, packQuestions } from '../rules/generatedQuestions.js';
-import { calibratePool, funFactor } from '../public/js/engine/calibrate.js';
+import { calibratePool } from '../public/js/engine/calibrate.js';
 import { normalizeAlias, stripParenthetical } from './lib/normalize.mjs';
 
 export { calibratePool };
@@ -265,7 +266,6 @@ export function compileQuestions({
     const resolvedItems = q.answers.map((ans) => {
       const aliases = new Set(ans.aliases || []);
       let matchedPop = null;
-      let fun;
       let entityId = null;
       const showHint = q.seedRule ? ans.canonical.match(/\(([^)]*)\)/)?.[1] : q.animeHint;
 
@@ -274,7 +274,6 @@ export function compileQuestions({
         if (matched) {
           entityId = matched.id;
           matchedPop = charPop(matched);
-          fun = funFactor(matched.favourites, matched.animePopularity);
           for (const al of matched.aliases || []) aliases.add(al);
         }
       } else if (idx && q.entityType === 'anime') {
@@ -282,12 +281,11 @@ export function compileQuestions({
         if (matched) {
           entityId = matched.id;
           matchedPop = animePop(matched);
-          fun = funFactor(matched.favourites, matched.popularity);
           for (const al of matched.aliases || []) aliases.add(al);
         }
       }
 
-      return { ans, aliases, matchedPop, entityId, fun };
+      return { ans, aliases, matchedPop, entityId };
     });
 
     const matchedPops = resolvedItems
@@ -322,7 +320,6 @@ export function compileQuestions({
         canonical: item.ans.canonical,
         aliases: Array.from(item.aliases),
         pop,
-        fun: item.fun,
         fixedDepth: item.ans.depth, // set by hand
         entityId: item.entityId
       };
@@ -446,9 +443,13 @@ export function runBuild({
     for (const q of generated) q.level = levelOf(q, q.pool.map((e) => e.id));
     for (const q of [...questions, ...generated]) if (isVoice(q)) q.family = 'voice';
   }
+  const { table, packed } = packQuestions(generated);
+  for (const q of questions) markMix(q, q.answers);
+  hydrateQuestions(table, packed).forEach((q, i) => markMix(packed[i], q.answers));
+  const all = [...questions, ...packed];
+  console.log(`🎲 In play: ${all.filter((q) => !q.benched).length} of ${all.length} questions, ${all.filter((q) => !q.benched && q.twist).length} of them twists`);
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(outputPath, formatQuestionsModule(PACKS, questions), 'utf8');
-  const { table, packed } = packQuestions(generated);
   const rows = (list) => list.map((x) => JSON.stringify(x)).join(',\n');
   fs.writeFileSync(
     path.join(path.dirname(outputPath), 'generated.js'),

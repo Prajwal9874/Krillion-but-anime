@@ -2,18 +2,18 @@
  * Score tiers (each is a Hashira, weakest to strongest), castle zones, and the slayers you can play as.
  */
 
-const tier = (id, name, subtitle, min, sprite, emoji, color) => ({
-  id, name, subtitle, min, max: min === 1 ? 100 : min, sprite, emoji, gridEmoji: emoji, color, bg: `${color}2b`
+const tier = (id, name, subtitle, min, range, sprite, emoji, color) => ({
+  id, name, subtitle, min, range, sprite, emoji, gridEmoji: emoji, color, bg: `${color}2b`
 });
 
 export const TIERS = [
-  tier('miss', 'Defeated', 'No points', 0, null, '⬜', '#a08c94'),
-  tier('plankton', 'Shinobu', 'Insect Hashira', 1, 'shinobi-squid', '🦋', '#b78bff'),
-  tier('too-clever', 'Tengen', 'Sound Hashira · too clever', 150, 'mecha-octo', '🎵', '#59c7ff'),
-  tier('schooler', 'Mitsuri', 'Love Hashira', 300, 'kawaii-puffer', '💗', '#ff8ac2'),
-  tier('rare', 'Rengoku', 'Flame Hashira', 600, 'golden-koi', '🔥', '#ff8a3c'),
-  tier('deep-cut', 'Sanemi', 'Wind Hashira', 850, 'evil-krill', '🌪️', '#7fe6a0'),
-  tier('krillion', 'Gyomei', 'Stone Hashira · one in an Anillion', 1000, 'leviathan', '🪨', '#ffd23f')
+  tier('miss', 'Defeated', 'No points', 0, '0m', null, '⬜', '#a08c94'),
+  tier('plankton', 'Shinobu', 'Insect Hashira', 1, '100–190m', 'shinobi-squid', '🦋', '#b78bff'),
+  tier('known', 'Tengen', 'Sound Hashira', 200, '200–290m', 'mecha-octo', '🎵', '#59c7ff'),
+  tier('schooler', 'Mitsuri', 'Love Hashira', 300, '300–490m', 'kawaii-puffer', '💗', '#ff8ac2'),
+  tier('rare', 'Rengoku', 'Flame Hashira', 500, '500–740m', 'golden-koi', '🔥', '#ff8a3c'),
+  tier('deep-cut', 'Sanemi', 'Wind Hashira', 750, '750–950m', 'evil-krill', '🌪️', '#7fe6a0'),
+  tier('krillion', 'Gyomei', 'Stone Hashira · one in an Anillion', 1000, '1,000m', 'leviathan', '🪨', '#ffd23f')
 ];
 
 export const ZONES = [
@@ -36,7 +36,7 @@ export const DIVE_BUDDIES = [
   buddy('senpai-shark', 'Giyu', 'Water Hashira', '#4f8fe0'),
   buddy('kawaii-puffer', 'Mitsuri', 'Love Hashira', '#ff8ac2'),
   buddy('golden-koi', 'Rengoku', 'Flame Hashira', '#ff8a3c', 'Reach 4,000m in one 7-question dive'),
-  buddy('abyssal-jelly', 'Muichiro', 'Mist Hashira', '#6fd6cf', 'Land an 850m answer'),
+  buddy('abyssal-jelly', 'Muichiro', 'Mist Hashira', '#6fd6cf', 'Land an answer worth 750m or more'),
   buddy('leviathan', 'Gyomei', 'Stone Hashira', '#ffd23f', 'Land a 1,000m answer'),
   buddy('nakama-turtle', 'Obanai', 'Serpent Hashira', '#e8e8e8', 'Finish a live room or friend challenge'),
   buddy('evil-krill', 'Sanemi', 'Wind Hashira', '#7fe6a0', 'Finish 3 dives or a 2-day streak')
